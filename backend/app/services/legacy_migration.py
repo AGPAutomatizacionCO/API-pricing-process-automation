@@ -9,13 +9,15 @@ from typing import Any
 
 from app.api.schemas import CotizacionCreate, FormulaCreate
 
-# Campos de la formula que tienen columna propia; el resto va a DetalleJson.
+# Campos de la formula que se copian a columnas (para buscar/reportar). La entrada completa va siempre a
+# DetalleJson sin tocar: es la fuente fiel de los valores (el motor de costos no debe perder decimales).
 _FORMULA_COLUMNS = {
-    "code": "code", "nombre": "nombre", "nivel": "nivel", "geo": "geo",
-    "tipoProd": "tipo_prod", "area": "area", "espesorMm": "espesor_mm",
+    "code": "code", "tono": "tono", "tipoProd": "tipo_prod", "nombre": "nombre", "nivel": "nivel",
+    "geo": "geo", "area": "area", "espesorMm": "espesor_mm",
     "rechPct": "rech_pct", "empqM2": "empq_m2", "pintM2": "pint_m2",
     "tecoM2": "teco_m2", "costoTotal": "costo_total",
 }
+_TEXT_FIELDS = {"code", "tono", "tipo_prod", "nombre", "nivel", "geo"}
 
 
 def _num(value: Any) -> float | None:
@@ -41,10 +43,22 @@ def map_formula(legacy: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {}
     for src, dst in _FORMULA_COLUMNS.items():
         value = legacy.get(src)
-        payload[dst] = _str(value) if dst in {"code", "nombre", "nivel", "geo", "tipo_prod"} else _num(value)
-    payload["detalle"] = {k: v for k, v in legacy.items() if k not in _FORMULA_COLUMNS}
+        payload[dst] = _str(value) if dst in _TEXT_FIELDS else _num(value)
+    payload["tono"] = payload["tono"] or ""
+    payload["tipo_prod"] = payload["tipo_prod"] or ""
+    payload["pvb_t"] = bool(legacy.get("pvbT"))
+    payload["detalle"] = dict(legacy)
     FormulaCreate(**payload)  # valida; lanza ValidationError si no cumple el contrato
     return payload
+
+
+def formula_variant_key(item: dict[str, Any]) -> tuple[str, str, str, bool]:
+    """Misma identidad que el Paso 2 del cotizador: codigo + tono + clasificacion + PVB-T.
+
+    Codigo y tono sin distinguir mayusculas (como el cotizador y la intercalacion de la base).
+    """
+    return (str(item.get("code") or "").strip().lower(), str(item.get("tono") or "").strip().lower(),
+            str(item.get("tipoProd") or "").strip(), bool(item.get("pvbT")))
 
 
 def map_cotizacion(legacy: dict[str, Any]) -> dict[str, Any]:
@@ -102,14 +116,14 @@ def parse_saved_at(value: Any) -> datetime:
 
 
 def pick_latest_formulas(items: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
-    """El codigo no es unico en el legado (cada guardado agrega una version).
+    """Si una misma variante aparece varias veces (guardados repetidos), queda la mas reciente.
 
-    Devuelve (vigentes, reemplazadas): la mas reciente por codigo (sin distinguir
-    mayusculas, igual que el indice unico de SQL) y las versiones anteriores.
+    Devuelve (vigentes, reemplazadas). Variantes distintas del mismo codigo (otro tono, otra
+    clasificacion o PVB-T) son formulas distintas y se conservan todas.
     """
-    groups: dict[str, list[dict]] = {}
+    groups: dict[tuple, list[dict]] = {}
     for item in items:
-        groups.setdefault(str(item.get("code") or "").strip().lower(), []).append(item)
+        groups.setdefault(formula_variant_key(item), []).append(item)
     kept, superseded = [], []
     for versions in groups.values():
         ordered = sorted(versions, key=lambda v: parse_saved_at(v.get("savedAt")), reverse=True)

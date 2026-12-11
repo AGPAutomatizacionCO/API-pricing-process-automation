@@ -26,8 +26,8 @@ def as_role(monkeypatch, role):
     ("get", "/api/pricing/cotizaciones", "VIEWER", 200),
     ("post", "/api/pricing/cotizaciones", "VIEWER", 403),
     ("delete", "/api/pricing/cotizaciones/COT-1", "ANALYST", 403),
-    ("post", "/api/pricing/formulas", "ANALYST", 403),
-    ("delete", "/api/pricing/formulas/L1", "VIEWER", 403),
+    ("post", "/api/pricing/formulas", "VIEWER", 403),
+    ("delete", "/api/pricing/formulas/1", "ANALYST", 403),
 ])
 def test_role_enforcement(monkeypatch, method, url, role, expected):
     as_role(monkeypatch, role)

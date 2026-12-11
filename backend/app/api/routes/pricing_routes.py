@@ -94,40 +94,43 @@ def delete_cotizacion(codigo: str, request: Request, user: dict = Depends(_admin
 
 
 # ── Formulas ──────────────────────────────────────────────────
+# Biblioteca del Paso 2. Cada variante (codigo + tono + clasificacion + PVB-T) es un registro; se direcciona por id.
+# Leer: cualquier rol. Crear y editar: ANALYST o ADMIN (quienes cotizan). Eliminar (borrado logico): solo ADMIN.
 
 @router.get("/formulas")
 def list_formulas(
     q: str | None = Query(None, max_length=100),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    detalle: bool = Query(False, description="incluye la entrada completa de cada formula"),
     user: dict = Depends(_viewer),
 ):
-    data = _run(repo.list_formulas, q=q, limit=limit, offset=offset)
+    data = _run(repo.list_formulas, q=q, limit=limit, offset=offset, with_detail=detalle)
     return {"status": "ok", "count": len(data), "data": data}
 
 
-@router.get("/formulas/{code}")
-def get_formula(code: str, response: Response, user: dict = Depends(_viewer)):
-    data = _run(repo.get_formula, code)
+@router.get("/formulas/{formula_id}")
+def get_formula(formula_id: int, response: Response, user: dict = Depends(_viewer)):
+    data = _run(repo.get_formula, formula_id)
     response.headers["ETag"] = f'"{data["etag"]}"'
     return {"status": "ok", "data": data}
 
 
 @router.post("/formulas", status_code=201)
-def create_formula(body: FormulaCreate, request: Request, user: dict = Depends(_admin)):
+def create_formula(body: FormulaCreate, request: Request, user: dict = Depends(_analyst)):
     data = _run(repo.create_formula, body.model_dump(mode="json"), user=user, ip=_ip(request))
     return {"status": "ok", "data": data}
 
 
-@router.put("/formulas/{code}")
-def update_formula(code: str, body: FormulaIn, request: Request,
-                   if_match: str | None = Header(None), user: dict = Depends(_admin)):
-    data = _run(repo.update_formula, code, body.model_dump(mode="json"),
+@router.put("/formulas/{formula_id}")
+def update_formula(formula_id: int, body: FormulaIn, request: Request,
+                   if_match: str | None = Header(None), user: dict = Depends(_analyst)):
+    data = _run(repo.update_formula, formula_id, body.model_dump(mode="json"),
                 _require_if_match(if_match), user=user, ip=_ip(request))
     return {"status": "ok", "data": data}
 
 
-@router.delete("/formulas/{code}", status_code=204)
-def delete_formula(code: str, request: Request, user: dict = Depends(_admin)):
-    _run(repo.delete_formula, code, user=user, ip=_ip(request))
+@router.delete("/formulas/{formula_id}", status_code=204)
+def delete_formula(formula_id: int, request: Request, user: dict = Depends(_admin)):
+    _run(repo.delete_formula, formula_id, user=user, ip=_ip(request))
     return Response(status_code=204)
