@@ -48,7 +48,7 @@ falsificación, y además permite un solo uso e invalidación inmediata (reenvia
 
 ## Interruptores en SQL (`dbo.App_Finanzas_Pricing_Config`)
 - `Correo.EnvioHabilitado`: `0` (inicial) = los correos se registran como `descartado` y no se envían. `1` = se envían.
-- `Aprobacion.Aprobadores`, `Correo.Resumen.Destinatarios`: correos separados por `;`.
+- `Correo.Resumen.Destinatarios`: correos separados por `;`. (`Aprobacion.Aprobadores` quedó obsoleta: ver `usuarios-roles.md`.)
 - `Aprobacion.TokenHoras`: vigencia del enlace (1 a 720 h).
 - `Correo.DominiosPermitidos`: cualquier destinatario fuera de estos dominios se rechaza.
 - `Correo.Remitente` no se usa: el remitente es `MAIL_SENDER`.
@@ -88,23 +88,10 @@ revisar en el buzón de enviados de `MAIL_SENDER` y, si no salió, `UPDATE ... S
   `EASY_AUTH_ENABLED=false`, `APP_ENV=local` y fuera de App Service (`WEBSITE_SITE_NAME` ausente).
 - `WEBSITE_AUTH_PRESERVE_URL_FRAGMENT=true`: conserva el `#t=` del enlace del correo tras el login de Easy Auth.
 
-### Roles de la API (app settings)
-Listas de correos **separadas por coma** (sin espacios significativos, sin comillas, mayúsculas indiferentes). Si un
-correo aparece en varias, gana el rol mayor. Quien no esté en ninguna recibe 403 en toda la API.
-```
-ADMIN_USERS=correo1@agpglass.com,correo2@agpglass.com
-ANALYST_USERS=correo3@agpglass.com,correo4@agpglass.com
-VIEWER_USERS=correo5@agpglass.com
-```
-| Rol | Puede |
-|---|---|
-| VIEWER | ver cotizaciones, fórmulas y solicitudes de aprobación |
-| ANALYST | además crear/editar cotizaciones, enviarlas a aprobación, cancelar las propias |
-| ADMIN | además eliminar, administrar fórmulas, cancelar cualquiera, `/api/internal/*` |
-
-Aprobar no depende del rol: solo el aprobador asignado (`Aprobacion.Aprobadores` al solicitar), que debe estar en
-alguna lista (al menos VIEWER) para poder entrar a la API. `ACCESS_POLICY_ENABLED` debe quedar en `true` (con `false`
-todo usuario autenticado sería ADMIN).
+### Roles de la API
+Se administran en la vista "Usuarios y roles" (tabla SQL); ver `usuarios-roles.md`. En el entorno solo queda
+`ADMIN_USERS` (admins de arranque, break-glass) y `DEFAULT_VIEWER_DOMAINS`. El aprobador es quien tenga
+`PuedeAprobar` activo en esa vista.
 
 ### Credenciales federadas (OIDC) de GitHub
 Solo hacen login a Azure el job `deploy` de `cd.yml` (entorno `prod`, o `prod-auto` si `AUTO_DEPLOY_ENABLED=true`) y

@@ -18,6 +18,7 @@ import pyodbc
 
 from app.core.config import get_settings
 from app.core.db import get_connection
+from app.services import user_repository
 from app.services.mail_service import disallowed_recipients, normalize_addresses
 from app.services.pricing_repository import Conflict, NotFound, _write_audit
 
@@ -95,10 +96,6 @@ def _read_config(cur) -> dict[str, str]:
 def get_config() -> dict[str, str]:
     with get_connection() as conn:
         return _read_config(conn.cursor())
-
-
-def aprobadores(cfg: dict[str, str]) -> list[str]:
-    return normalize_addresses(cfg.get("Aprobacion.Aprobadores"))
 
 
 def allowed_domains(cfg: dict[str, str]) -> list[str]:
@@ -223,9 +220,11 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
     with get_connection() as conn:
         cur = conn.cursor()
         cfg = _read_config(cur)
-        approvers = aprobadores(cfg)
+        # Aprobadores = usuarios activos con PuedeAprobar (vista "Usuarios y roles"). Config Aprobacion.Aprobadores
+        # queda obsoleta (005_usuarios_roles.sql la uso solo para el seed).
+        approvers = user_repository.list_approvers(cur)
         if not approvers:
-            raise Conflict("No hay aprobador configurado (Aprobacion.Aprobadores en App_Finanzas_Pricing_Config).")
+            raise Conflict("No hay aprobador activo. Marca 'Puede aprobar' a un usuario en Usuarios y roles.")
         domains = allowed_domains(cfg)
         bad = disallowed_recipients(approvers, domains)
         if bad:
@@ -303,11 +302,6 @@ def _lock_aprobacion(cur, id_publico: str, *, from_link: bool = False):
     return row
 
 
-def puede_decidir(email: str | None, cfg: dict[str, str]) -> bool:
-    """Aprobador segun la configuracion vigente (para reenviar)."""
-    return bool(email) and email.strip().lower() in aprobadores(cfg)
-
-
 def es_aprobador_asignado(email: str | None, aprobador_asignado: str | None) -> bool:
     return bool(email) and email.strip().lower() in normalize_addresses(aprobador_asignado)
 
@@ -331,6 +325,13 @@ def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, t
                          detalle={"id_aprobacion": row.IdAprobacion})
             conn.commit()
             raise Forbidden("Solo el aprobador asignado a esta solicitud puede aprobar o rechazar.")
+        if not user_repository.is_active_approver(user.get("email"), cur):
+            _write_audit(cur, user=user, evento="APROBACION_APROBADOR_INACTIVO", entidad="Cotizacion",
+                         entidad_id=row.Codigo, resultado="DENIED", ip=ip,
+                         detalle={"id_aprobacion": row.IdAprobacion})
+            conn.commit()
+            raise Forbidden("Tu usuario ya no esta activo como aprobador (Usuarios y roles). "
+                            "Cancela la solicitud y enviala de nuevo para asignar otro aprobador.")
         try:
             validar_token(token, row.TokenHash, bool(row.TokenVigente), bool(row.TokenUsado))
         except (Forbidden, Gone) as exc:
@@ -416,10 +417,9 @@ def reenviar_solicitud(id_publico: str, *, user: dict, ip: str | None) -> dict:
     """Vuelve a enviar el correo de solicitud con un token nuevo (el enlace anterior deja de servir)."""
     with get_connection() as conn:
         cur = conn.cursor()
-        cfg = _read_config(cur)
         row = _lock_aprobacion(cur, id_publico)
         es_solicitante = (row.Solicitante or "").lower() == (user.get("email") or "").lower()
-        es_aprobador = es_aprobador_asignado(user.get("email"), row.AprobadorAsignado) or puede_decidir(user.get("email"), cfg)
+        es_aprobador = es_aprobador_asignado(user.get("email"), row.AprobadorAsignado)
         if not (es_solicitante or es_aprobador or user.get("role") == "ADMIN"):
             raise Forbidden("Solo el solicitante, el aprobador o un administrador puede reenviar la solicitud.")
         cur.execute(

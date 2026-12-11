@@ -63,11 +63,8 @@ def get_authenticated_user(request: Request) -> dict[str, Any]:
     if principal_raw:
         principal = _decode_easy_auth_principal(principal_raw)
 
-        email = (
-            _get_claim(principal, "preferred_username")
-            or _get_claim(principal, "email")
-            or request.headers.get("x-ms-client-principal-name")
-        )
+        claim_email = _get_claim(principal, "preferred_username") or _get_claim(principal, "email")
+        email = claim_email or request.headers.get("x-ms-client-principal-name")
 
         name = (
             _get_claim(principal, "name")
@@ -89,6 +86,8 @@ def get_authenticated_user(request: Request) -> dict[str, Any]:
             "username": email.lower(),
             "name": name,
             "auth_provider": "azure_easy_auth",
+            # El acceso por dominio (VIEWER) solo se concede si el correo salio de los claims de Easy Auth.
+            "email_from_claims": bool(claim_email),
             "claims": principal.get("claims") or [],
         }
 

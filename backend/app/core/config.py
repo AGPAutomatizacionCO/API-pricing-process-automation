@@ -47,9 +47,15 @@ class Settings(BaseSettings):
     )
 
     access_policy_enabled: bool = True
+    # Admins de arranque (break-glass): siempre ADMIN aunque la tabla de usuarios falle o no los tenga.
     admin_users: str = ""
+    # OBSOLETAS: los roles se administran en dbo.App_Finanzas_Pricing_Usuario. Se ignoran (warning al arrancar).
     analyst_users: str = ""
     viewer_users: str = ""
+    # Dominios cuyos usuarios (no registrados en la tabla) entran como VIEWER. Nunca dan mas que VIEWER.
+    default_viewer_domains: str = "agpglass.com"
+    # Cache del rol leido de la tabla (se limita a 60 s como maximo; se invalida al modificar un usuario).
+    role_cache_seconds: int = 60
 
     admin_groups: str = ""
     analyst_groups: str = ""
@@ -85,12 +91,6 @@ class Settings(BaseSettings):
 
     def get_admin_users(self) -> set[str]:
         return self._split_csv_to_set(self.admin_users)
-
-    def get_analyst_users(self) -> set[str]:
-        return self._split_csv_to_set(self.analyst_users)
-
-    def get_viewer_users(self) -> set[str]:
-        return self._split_csv_to_set(self.viewer_users)
 
     @staticmethod
     def _split_csv_to_set(value: str) -> set[str]:

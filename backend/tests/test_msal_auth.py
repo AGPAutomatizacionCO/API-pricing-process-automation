@@ -96,8 +96,11 @@ def test_forged_easy_auth_header_ignored_when_easy_auth_disabled(monkeypatch):
 
 
 def test_easy_auth_path_still_works_with_access_list(monkeypatch):
-    s = get_settings()
-    monkeypatch.setattr(s, "viewer_users", "ana@agpglass.com")
+    # No esta en la tabla de usuarios y su dominio es permitido: VIEWER por dominio.
+    from app.core import access_control
+    from app.services import user_repository
+    access_control.invalidate_role_cache()
+    monkeypatch.setattr(user_repository, "get_user", lambda e: None)
     principal = base64.b64encode(json.dumps(
         {"claims": [{"typ": "preferred_username", "val": "ana@agpglass.com"}]}).encode()).decode()
     r = client.get("/auth/me", headers={"x-ms-client-principal": principal})

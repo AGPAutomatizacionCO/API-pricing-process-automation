@@ -6,7 +6,7 @@ from app.api.dependencies import get_current_user, require_admin, require_analys
 from app.core.config import get_settings
 from app.api.schemas import DecisionIn, SolicitudAprobacionIn, TestMailIn
 from app.services import approval_repository as repo
-from app.services import email_templates, mail_service
+from app.services import email_templates, mail_service, user_repository
 from app.services.pricing_repository import Conflict, NotFound
 
 router = APIRouter(prefix="/api", tags=["aprobacion"])
@@ -66,8 +66,11 @@ def historial(codigo: str, user: dict = Depends(_viewer)):
 @router.get("/pricing/aprobaciones/{id_publico}")
 def ver(id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
     data = _run(repo.get_aprobacion, id_publico)
-    data["puede_decidir"] = data["estado"] == "pendiente" and repo.es_aprobador_asignado(
-        user.get("email"), data.get("aprobador_asignado"))
+    data["puede_decidir"] = (
+        data["estado"] == "pendiente"
+        and repo.es_aprobador_asignado(user.get("email"), data.get("aprobador_asignado"))
+        and user_repository.is_active_approver(user.get("email"))
+    )
     return {"status": "ok", "data": data}
 
 
