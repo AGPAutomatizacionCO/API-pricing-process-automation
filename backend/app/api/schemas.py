@@ -70,6 +70,8 @@ class SolicitudAprobacionIn(BaseModel):
 class DecisionIn(BaseModel):
     decision: Literal["aprobar", "rechazar"]
     comentario: str | None = Field(None, max_length=2000)
+    # Token de un solo uso del enlace del correo (fragmento #t=). Sin el, no hay decision.
+    token: str = Field(..., min_length=20, max_length=200, pattern=r"^[A-Za-z0-9_-]+$")
 
     @model_validator(mode="after")
     def _rechazo_con_comentario(self):

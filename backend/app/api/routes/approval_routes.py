@@ -45,6 +45,8 @@ def _run(fn: Callable, *args, **kwargs):
         raise HTTPException(status_code=409, detail=str(exc))
     except repo.Forbidden as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except repo.Gone as exc:
+        raise HTTPException(status_code=410, detail=str(exc))
 
 
 # ── Aprobacion ───────────────────────────────────────────────
@@ -64,14 +66,23 @@ def historial(codigo: str, user: dict = Depends(_viewer)):
 @router.get("/pricing/aprobaciones/{id_publico}")
 def ver(id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
     data = _run(repo.get_aprobacion, id_publico)
-    data["puede_decidir"] = data["estado"] == "pendiente" and repo.puede_decidir(user.get("email"), repo.get_config())
+    data["puede_decidir"] = data["estado"] == "pendiente" and repo.es_aprobador_asignado(
+        user.get("email"), data.get("aprobador_asignado"))
     return {"status": "ok", "data": data}
 
 
 @router.post("/pricing/aprobaciones/{id_publico}/decision")
 def decidir(body: DecisionIn, request: Request, id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
-    # El permiso real lo da la lista Aprobacion.Aprobadores (Config), no el rol de la app.
-    data = _run(repo.decidir_aprobacion, id_publico, body.decision, body.comentario, user=user, ip=_ip(request))
+    # Solo POST cambia estado (los GET de Safe Links no). Exige: usuario autenticado = aprobador asignado
+    # a la solicitud + token del correo vigente y sin usar. El rol de la app no da permiso de aprobar.
+    data = _run(repo.decidir_aprobacion, id_publico, body.decision, body.comentario, body.token,
+                user=user, ip=_ip(request))
+    return {"status": "ok", "data": data}
+
+
+@router.post("/pricing/aprobaciones/{id_publico}/reenviar")
+def reenviar(request: Request, id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
+    data = _run(repo.reenviar_solicitud, id_publico, user=user, ip=_ip(request))
     return {"status": "ok", "data": data}
 
 

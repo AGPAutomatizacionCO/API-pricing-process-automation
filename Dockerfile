@@ -30,6 +30,10 @@ COPY requirements.txt /app/requirements.txt
 
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
+# El contenedor corre en UTC; el resumen diario usa zoneinfo America/Bogota (paquete tzdata de requirements.txt).
+# Si la zona no carga, la imagen no se construye.
+RUN python -c "from zoneinfo import ZoneInfo; from datetime import datetime, timezone; print('tz ok', datetime.now(timezone.utc).astimezone(ZoneInfo('America/Bogota')).isoformat())"
+
 COPY backend /app/backend
 
 WORKDIR /app/backend

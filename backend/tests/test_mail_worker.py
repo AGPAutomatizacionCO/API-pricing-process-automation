@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+﻿from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -66,6 +66,7 @@ def outbox(monkeypatch):
     marks, sent = [], []
     monkeypatch.setattr(repo, "mark_mail", lambda i, estado, **k: marks.append((i, estado, k)))
     monkeypatch.setattr(repo, "get_aprobacion_by_id", lambda i: APROB)
+    monkeypatch.setattr(repo, "emitir_token", lambda i, horas: "TOKEN_abc123_xyz-456_def789")
     monkeypatch.setattr(ms, "is_configured", lambda: True)
 
     def fake_send(to, subject, html, cc=None):
@@ -83,7 +84,9 @@ def test_outbox_envia_y_marca(monkeypatch, outbox):
     to, subject, html, cc = sent[0]
     assert to == ["mgalindo@agpglass.com"] and cc == ["ana@agpglass.com"]
     assert "<script>" not in html and "&lt;script&gt;" in html
-    assert "aprobacion.html?id=11111111-2222-3333-4444-555555555555&amp;accion=aprobar" in html
+    assert ("aprobacion.html?id=11111111-2222-3333-4444-555555555555&amp;accion=aprobar"
+            "#t=TOKEN_abc123_xyz-456_def789") in html
+    assert "vence en 72 horas" in html
     assert marks == [(1, "enviado", {"request_id": "rid-9"})]
 
 
@@ -122,3 +125,40 @@ def test_render_resumen_escapa_y_lista():
     html = tpl.render_resumen(data, "2026-12-14", now=datetime(2026, 12, 14, 12, tzinfo=timezone.utc))
     assert "&lt;script&gt;" in html and "A&amp;B" in html
     assert "En aprobacion" in html and "Sin decisiones" in html
+
+
+def test_outbox_descarta_solicitud_ya_decidida(monkeypatch, outbox):
+    marks, sent = outbox
+    monkeypatch.setattr(repo, "emitir_token", lambda i, horas: None)
+    monkeypatch.setattr(repo, "claim_pending_mails", lambda limit: [_mail()])
+    mw.process_outbox(CFG)
+    assert sent == [] and marks[0][1] == "descartado"
+
+
+def test_zona_horaria_explicita_america_bogota():
+    tz = mw._tz({"Correo.Resumen.ZonaHoraria": "America/Bogota"})
+    assert getattr(tz, "key", None) == "America/Bogota"
+    # valor viejo (nombre de Windows) o vacio => America/Bogota, nunca la zona del contenedor
+    assert mw._tz({"Correo.Resumen.ZonaHoraria": "SA Pacific Standard Time"}).key == "America/Bogota"
+    assert mw._tz({}).key == "America/Bogota"
+    assert tpl.COLOMBIA_TZ.key == "America/Bogota"
+
+
+def test_resumen_con_reloj_utc_del_contenedor(monkeypatch):
+    enq = []
+    monkeypatch.setattr(repo, "get_config", lambda: {**CFG, "Correo.Resumen.ZonaHoraria": "America/Bogota"})
+    monkeypatch.setattr(repo, "enqueue_resumen", lambda d, cfg: enq.append(d) or True)
+    monkeypatch.setattr(mw, "process_outbox", lambda cfg: 0)
+    # Viernes 23:30 en Bogota = sabado 04:30 UTC: no debe salir (ni contar como sabado 7:00)
+    mw.tick(datetime(2026, 12, 19, 4, 30, tzinfo=timezone.utc))
+    # Sabado 12:00 UTC = sabado 7:00 Bogota: no sale
+    mw.tick(datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc))
+    # Lunes 12:00 UTC = lunes 7:00 Bogota: sale
+    mw.tick(datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc))
+    assert enq == [date(2026, 12, 21)]
+
+
+def test_enlace_no_lleva_el_token_en_la_query():
+    url = tpl.aprobacion_url("https://x/", "id-1", "aprobar", "tok_123")
+    base, _, fragment = url.partition("#")
+    assert "tok_123" not in base and fragment == "t=tok_123"

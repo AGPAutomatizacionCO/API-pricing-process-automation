@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.services import approval_repository as repo
 from app.services import email_templates as tpl
@@ -15,19 +16,24 @@ from app.services import mail_service
 
 log = logging.getLogger("pricing.mail.worker")
 
+DEFAULT_TZ = "America/Bogota"
+
+
+class SolicitudNoPendiente(Exception):
+    pass
+
 RESUMEN_VENTANA_HORAS = 4  # si la API estuvo caida a la hora exacta, se envia dentro de esta ventana
 
 
 def _tz(cfg: dict[str, str]):
+    """Zona IANA explicita (por defecto America/Bogota). El contenedor corre en UTC; requiere tzdata."""
     name = (cfg.get("Correo.Resumen.ZonaHoraria") or "").strip()
-    if "/" in name:
+    if name and name != DEFAULT_TZ:
         try:
-            from zoneinfo import ZoneInfo
-
             return ZoneInfo(name)
-        except Exception:
-            pass
-    return tpl.COLOMBIA_TZ  # Colombia: UTC-5 fijo, sin horario de verano
+        except (ZoneInfoNotFoundError, ValueError):
+            log.warning("Zona horaria invalida en Correo.Resumen.ZonaHoraria (%r); se usa %s.", name, DEFAULT_TZ)
+    return ZoneInfo(DEFAULT_TZ)
 
 
 def _hora(cfg: dict[str, str]) -> time:
@@ -66,7 +72,13 @@ def _dias_sin_movimiento(cfg: dict[str, str]) -> int:
 def _render(mail: dict, cfg: dict[str, str]) -> str:
     base_url = cfg.get("App.UrlBase") or ""
     if mail["tipo"] == "solicitud_aprobacion":
-        return tpl.render_solicitud(repo.get_aprobacion_by_id(mail["id_aprobacion"]), base_url)
+        aprobacion = repo.get_aprobacion_by_id(mail["id_aprobacion"])
+        horas = repo.token_horas(cfg)
+        # Token nuevo en cada envio: invalida cualquier enlace anterior de esta solicitud.
+        token = repo.emitir_token(mail["id_aprobacion"], horas)
+        if token is None:
+            raise SolicitudNoPendiente()
+        return tpl.render_solicitud(aprobacion, base_url, token, horas)
     if mail["tipo"] == "resultado_aprobacion":
         return tpl.render_resultado(repo.get_aprobacion_by_id(mail["id_aprobacion"]), base_url)
     if mail["tipo"] == "resumen_diario":
@@ -96,6 +108,8 @@ def process_outbox(cfg: dict[str, str], limit: int = 10) -> int:
             html_body = _render(mail, cfg)
             result = mail_service.send_mail(mail["para"], mail["asunto"], html_body, cc=mail["cc"] or None)
             repo.mark_mail(mail["id"], "enviado", request_id=result.request_id)
+        except SolicitudNoPendiente:
+            repo.mark_mail(mail["id"], "descartado", error="La solicitud ya no esta pendiente.")
         except mail_service.MailError as exc:
             repo.mark_mail(mail["id"], "error", error=str(exc), request_id=exc.request_id)
         except Exception as exc:  # nunca deja un correo en 'enviando' por un error inesperado

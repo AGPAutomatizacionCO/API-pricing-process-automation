@@ -7,7 +7,10 @@ que el cambio de estado, y el proceso de app.services.mail_worker los envia por 
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 from datetime import date
 from typing import Any
 
@@ -23,7 +26,63 @@ class Forbidden(Exception):
     pass
 
 
+class Gone(Exception):
+    """El enlace del correo expiro o ya se uso."""
+
+
 DEFAULT_ALLOWED_DOMAINS = ["agpglass.com"]
+DEFAULT_TOKEN_HORAS = 72
+
+
+# ── Token del enlace (opaco, 256 bits, un solo uso, con expiracion) ──
+# Solo se guarda su SHA-256. El token en claro va unicamente en el correo (fragmento #t=, que el navegador
+# no envia al servidor). Abrir el enlace (GET) nunca cambia estado: la decision exige POST autenticado
+# del aprobador configurado + este token.
+
+def new_token() -> tuple[str, bytes]:
+    token = secrets.token_urlsafe(32)
+    return token, token_hash(token)
+
+
+def token_hash(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8")).digest()
+
+
+def token_horas(cfg: dict[str, str]) -> int:
+    try:
+        return min(max(int(cfg.get("Aprobacion.TokenHoras") or DEFAULT_TOKEN_HORAS), 1), 24 * 30)
+    except ValueError:
+        return DEFAULT_TOKEN_HORAS
+
+
+def validar_token(token: str | None, stored_hash: bytes | None, vigente: bool, usado: bool) -> None:
+    """Lanza Forbidden si el token no corresponde y Gone si ya se uso o expiro."""
+    # Primero que el token corresponda: sin el token no se revela si el enlace esta usado o vencido.
+    if not token or not stored_hash or not hmac.compare_digest(token_hash(token), bytes(stored_hash)):
+        raise Forbidden("Enlace de aprobacion invalido. Usa el enlace del correo mas reciente.")
+    if usado:
+        raise Gone("Este enlace ya se uso. Abre la cotizacion desde el correo mas reciente.")
+    if not vigente:
+        raise Gone("El enlace de aprobacion expiro. Pide que se reenvie la solicitud.")
+
+
+def emitir_token(id_aprobacion: int, horas: int) -> str | None:
+    """Genera un token nuevo (invalida el anterior). None si la solicitud ya no esta pendiente."""
+    token, digest = new_token()
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Aprobacion
+               SET TokenHash = ?, TokenExpiraUtc = DATEADD(HOUR, ?, SYSUTCDATETIME()), TokenUsadoEnUtc = NULL
+             WHERE IdAprobacion = ? AND Estado = 'pendiente'
+            """,
+            digest, horas, id_aprobacion,
+        )
+        if cur.rowcount == 0:
+            return None
+        conn.commit()
+    return token
 
 
 # ── Configuracion (dbo.App_Finanzas_Pricing_Config) ───────────
@@ -78,7 +137,7 @@ def _enqueue_mail(cur, *, tipo: str, para: list[str], asunto: str, cc: list[str]
 _APROB_SELECT = """
     SELECT a.IdAprobacion, a.IdPublico, a.Estado, a.Solicitante, a.SolicitadoEnUtc, a.AprobadorAsignado,
            a.DecididoPor, a.DecididoEnUtc, a.Comentario, a.CostoTotal, a.PrecioMin, a.PrecioTarget,
-           a.MargenPct, a.Escenario, a.HuellaPrecios, a.SnapshotJson,
+           a.MargenPct, a.Escenario, a.HuellaPrecios, a.SnapshotJson, a.TokenExpiraUtc, a.TokenUsadoEnUtc,
            c.Codigo, c.Fecha, c.UnidadComercial, c.Cliente, c.Pm, c.Programa, c.Estado AS EstadoCotizacion,
            (SELECT COUNT(*) FROM dbo.App_Finanzas_Pricing_CotizacionPieza p WHERE p.IdCotizacion = c.IdCotizacion) AS NumPiezas,
            (SELECT SUM(p.Piezas * p.Sets) FROM dbo.App_Finanzas_Pricing_CotizacionPieza p WHERE p.IdCotizacion = c.IdCotizacion) AS TotalUnidades
@@ -112,6 +171,8 @@ def _aprob_row(row, with_snapshot: bool = True) -> dict[str, Any]:
         "margen_pct": _num(row.MargenPct),
         "escenario": row.Escenario,
         "huella_precios": row.HuellaPrecios,
+        "enlace_expira_en": _iso(row.TokenExpiraUtc),
+        "enlace_usado_en": _iso(row.TokenUsadoEnUtc),
         "cotizacion": {
             "codigo": row.Codigo,
             "fecha": _iso(row.Fecha),
@@ -218,10 +279,13 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
 
 # ── Decidir / cancelar ───────────────────────────────────────
 
-def _lock_aprobacion(cur, id_publico: str):
+def _lock_aprobacion(cur, id_publico: str, *, from_link: bool = False):
     cur.execute(
         """
-        SELECT a.IdAprobacion, a.IdCotizacion, a.Estado, a.Solicitante, a.PrecioMin, a.PrecioTarget,
+        SELECT a.IdAprobacion, a.IdCotizacion, a.Estado, a.Solicitante, a.AprobadorAsignado,
+               a.PrecioMin, a.PrecioTarget, a.TokenHash,
+               CAST(CASE WHEN a.TokenExpiraUtc > SYSUTCDATETIME() THEN 1 ELSE 0 END AS BIT) AS TokenVigente,
+               CAST(CASE WHEN a.TokenUsadoEnUtc IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS TokenUsado,
                c.Codigo, c.Cliente
         FROM dbo.App_Finanzas_Pricing_Aprobacion a WITH (UPDLOCK, ROWLOCK)
         JOIN dbo.App_Finanzas_Pricing_Cotizacion c WITH (UPDLOCK, ROWLOCK) ON c.IdCotizacion = a.IdCotizacion
@@ -233,15 +297,22 @@ def _lock_aprobacion(cur, id_publico: str):
     if not row:
         raise NotFound("Solicitud de aprobacion no encontrada.")
     if row.Estado != "pendiente":
+        if from_link:
+            raise Gone(f"La solicitud ya esta '{row.Estado}'; este enlace ya no aplica.")
         raise Conflict(f"La solicitud ya esta '{row.Estado}'.")
     return row
 
 
 def puede_decidir(email: str | None, cfg: dict[str, str]) -> bool:
+    """Aprobador segun la configuracion vigente (para reenviar)."""
     return bool(email) and email.strip().lower() in aprobadores(cfg)
 
 
-def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, *,
+def es_aprobador_asignado(email: str | None, aprobador_asignado: str | None) -> bool:
+    return bool(email) and email.strip().lower() in normalize_addresses(aprobador_asignado)
+
+
+def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, token: str | None, *,
                        user: dict, ip: str | None) -> dict:
     if decision not in ("aprobar", "rechazar"):
         raise Conflict("Decision invalida.")
@@ -252,18 +323,33 @@ def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, *
     with get_connection() as conn:
         cur = conn.cursor()
         cfg = _read_config(cur)
-        if not puede_decidir(user.get("email"), cfg):
-            raise Forbidden("Solo el aprobador configurado puede aprobar o rechazar.")
-        row = _lock_aprobacion(cur, id_publico)
+        row = _lock_aprobacion(cur, id_publico, from_link=True)
+        # El permiso es el aprobador ASIGNADO a esta solicitud (fijado al solicitar), no el rol de la app.
+        if not es_aprobador_asignado(user.get("email"), row.AprobadorAsignado):
+            _write_audit(cur, user=user, evento="APROBACION_NO_AUTORIZADA", entidad="Cotizacion",
+                         entidad_id=row.Codigo, resultado="DENIED", ip=ip,
+                         detalle={"id_aprobacion": row.IdAprobacion})
+            conn.commit()
+            raise Forbidden("Solo el aprobador asignado a esta solicitud puede aprobar o rechazar.")
+        try:
+            validar_token(token, row.TokenHash, bool(row.TokenVigente), bool(row.TokenUsado))
+        except (Forbidden, Gone) as exc:
+            _write_audit(cur, user=user, evento="APROBACION_TOKEN_RECHAZADO", entidad="Cotizacion",
+                         entidad_id=row.Codigo, resultado="DENIED", ip=ip,
+                         detalle={"id_aprobacion": row.IdAprobacion, "motivo": type(exc).__name__})
+            conn.commit()
+            raise
         nuevo = "aprobada" if decision == "aprobar" else "rechazada"
 
+        # Un solo uso: el hash se borra en la misma sentencia que registra la decision.
         cur.execute(
             """
             UPDATE dbo.App_Finanzas_Pricing_Aprobacion
-               SET Estado = ?, DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), Comentario = ?
-             WHERE IdAprobacion = ? AND Estado = 'pendiente'
+               SET Estado = ?, DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), Comentario = ?,
+                   TokenHash = NULL, TokenUsadoEnUtc = SYSUTCDATETIME()
+             WHERE IdAprobacion = ? AND Estado = 'pendiente' AND TokenHash = ?
             """,
-            nuevo, user["email"], comentario, row.IdAprobacion,
+            nuevo, user["email"], comentario, row.IdAprobacion, bytes(row.TokenHash),
         )
         if cur.rowcount == 0:
             raise Conflict("La solicitud cambio mientras se decidia. Recarga y reintenta.")
@@ -307,7 +393,7 @@ def cancelar_aprobacion(id_publico: str, *, user: dict, ip: str | None) -> dict:
         cur.execute(
             """
             UPDATE dbo.App_Finanzas_Pricing_Aprobacion
-               SET Estado = 'cancelada', DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME()
+               SET Estado = 'cancelada', DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), TokenHash = NULL
              WHERE IdAprobacion = ? AND Estado = 'pendiente'
             """,
             user["email"], row.IdAprobacion,
@@ -321,6 +407,36 @@ def cancelar_aprobacion(id_publico: str, *, user: dict, ip: str | None) -> dict:
             user["email"], row.IdCotizacion,
         )
         _write_audit(cur, user=user, evento="APROBACION_CANCELADA", entidad="Cotizacion",
+                     entidad_id=row.Codigo, ip=ip, detalle={"id_aprobacion": row.IdAprobacion})
+        conn.commit()
+    return get_aprobacion(id_publico)
+
+
+def reenviar_solicitud(id_publico: str, *, user: dict, ip: str | None) -> dict:
+    """Vuelve a enviar el correo de solicitud con un token nuevo (el enlace anterior deja de servir)."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cfg = _read_config(cur)
+        row = _lock_aprobacion(cur, id_publico)
+        es_solicitante = (row.Solicitante or "").lower() == (user.get("email") or "").lower()
+        es_aprobador = es_aprobador_asignado(user.get("email"), row.AprobadorAsignado) or puede_decidir(user.get("email"), cfg)
+        if not (es_solicitante or es_aprobador or user.get("role") == "ADMIN"):
+            raise Forbidden("Solo el solicitante, el aprobador o un administrador puede reenviar la solicitud.")
+        cur.execute(
+            "UPDATE dbo.App_Finanzas_Pricing_Aprobacion SET TokenHash = NULL WHERE IdAprobacion = ?",
+            row.IdAprobacion,
+        )
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Correo
+               SET Estado = 'pendiente', UltimoError = NULL
+             WHERE IdAprobacion = ? AND Tipo = 'solicitud_aprobacion' AND Estado <> 'enviando'
+            """,
+            row.IdAprobacion,
+        )
+        if cur.rowcount == 0:
+            raise Conflict("El correo de solicitud se esta enviando en este momento. Intenta en un minuto.")
+        _write_audit(cur, user=user, evento="APROBACION_REENVIADA", entidad="Cotizacion",
                      entidad_id=row.Codigo, ip=ip, detalle={"id_aprobacion": row.IdAprobacion})
         conn.commit()
     return get_aprobacion(id_publico)

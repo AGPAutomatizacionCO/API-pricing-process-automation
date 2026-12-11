@@ -1,48 +1,76 @@
 # Correo de aprobación de cotizaciones (Microsoft Graph + Azure SQL)
 
 Estado: código listo con pruebas unitarias (`tests/test_mail_service.py`, `test_mail_worker.py`,
-`test_approval_routes.py`). **No probado aún contra Graph ni contra la base real.**
+`test_approval_routes.py`, `test_approval_token.py`). **No probado aún contra Graph ni contra la base real.**
 
 ## Piezas
 | Pieza | Dónde |
 |---|---|
 | Envío por Graph `sendMail` | `app/services/mail_service.py` — `ClientSecretCredential` con `GRAPH_*`, remitente `MAIL_SENDER` |
-| Estados y solicitudes de aprobación | `app/services/approval_repository.py` — tablas de `sql/003_aprobacion_correos.sql` |
+| Estados, solicitudes y token del enlace | `app/services/approval_repository.py` — tablas de `sql/003_*.sql` y `sql/004_*.sql` |
 | Plantillas HTML (todo dato escapado) | `app/services/email_templates.py` |
 | Proceso en segundo plano | `app/services/mail_worker.py` — envía la bandeja de salida y encola el resumen diario |
 | Endpoints | `app/api/routes/approval_routes.py` |
+| Contrato para el frontend | `docs/development/spec-frontend-aprobacion.md` |
 
 Los correos se insertan en `dbo.App_Finanzas_Pricing_Correo` en la **misma transacción** que el cambio de estado;
 el proceso los envía después. Un fallo de Graph no bloquea la aprobación: queda en `Estado='error'` con `UltimoError`
 y `GraphRequestId`.
 
-## Variables de entorno (App Service)
-`GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `MAIL_SENDER` (ya configuradas por TI) y
-`MAIL_WORKER_ENABLED=true` (nueva; sin ella no sale ningún correo automático).
-**No** crear `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_CLIENT_SECRET`: rompen la Managed Identity de SQL.
+## Requisitos del Web App
+- **Always On = activado** (Configuración → General). El proceso de correos es un ciclo dentro de la API: si App Service
+  descarga el sitio por inactividad, el ciclo se detiene y **ni la bandeja de salida ni el resumen de las 7:00 salen**
+  hasta que alguien abra la aplicación. Always On no existe en el plan F1/Free: requiere B1 o superior.
+- Variables (App Service → Variables de entorno):
+  - `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `MAIL_SENDER` (ya configuradas por TI).
+  - `MAIL_WORKER_ENABLED=true` (sin ella no sale ningún correo automático).
+  - **No** crear `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_CLIENT_SECRET` como app settings: rompen la Managed
+    Identity de SQL. (Las variables `AZURE_*` de GitHub Actions son otra cosa: solo las usa el pipeline para OIDC.)
+- Zona horaria: el contenedor corre en UTC. El resumen usa `zoneinfo` con **`America/Bogota` explícito**
+  (`Correo.Resumen.ZonaHoraria`); el paquete `tzdata` va en `requirements.txt` y el `Dockerfile` falla al construir si
+  la zona no carga. No hace falta `WEBSITE_TIME_ZONE` ni `TZ`.
+
+## Enlaces del correo y Defender Safe Links
+Safe Links (y otros escáneres) abren los enlaces del correo automáticamente. Por eso:
+1. Abrir un enlace (**GET**) solo carga `aprobacion.html`. **Ningún GET cambia estado** (no existe ruta GET de decisión).
+2. La decisión es un **POST autenticado** a `/api/pricing/aprobaciones/{id}/decision` que exige:
+   - usuario autenticado (Easy Auth) que sea el **aprobador asignado** a esa solicitud (`AprobadorAsignado`, fijado al
+     solicitar; el rol de la app no da permiso de aprobar);
+   - el **token del enlace**: 256 bits aleatorios, se guarda solo su SHA-256, **de un solo uso** (se borra en la misma
+     sentencia que registra la decisión) y **con expiración** (`Aprobacion.TokenHoras`, 72 h por defecto);
+   - la solicitud en `pendiente`.
+3. El token va en el **fragmento** (`#t=…`), que el navegador no envía a servidores, proxies ni logs.
+4. Cada envío del correo genera un token nuevo e invalida el anterior. `POST …/reenviar` vuelve a mandar el correo
+   (útil si el enlace venció). Los intentos rechazados quedan en `App_Finanzas_Pricing_Auditoria`.
+
+Por qué un token opaco guardado como hash y no un token firmado (HMAC/JWT): da las mismas garantías de no
+falsificación, y además permite un solo uso e invalidación inmediata (reenviar, cancelar) sin manejar otro secreto.
 
 ## Interruptores en SQL (`dbo.App_Finanzas_Pricing_Config`)
 - `Correo.EnvioHabilitado`: `0` (inicial) = los correos se registran como `descartado` y no se envían. `1` = se envían.
 - `Aprobacion.Aprobadores`, `Correo.Resumen.Destinatarios`: correos separados por `;`.
+- `Aprobacion.TokenHoras`: vigencia del enlace (1 a 720 h).
 - `Correo.DominiosPermitidos`: cualquier destinatario fuera de estos dominios se rechaza.
 - `Correo.Remitente` no se usa: el remitente es `MAIL_SENDER`.
 
 ## Endpoints
-| Método | Ruta | Rol |
+| Método | Ruta | Quién |
 |---|---|---|
 | POST | `/api/pricing/cotizaciones/{codigo}/aprobacion` | ANALYST |
 | GET | `/api/pricing/cotizaciones/{codigo}/aprobaciones` | VIEWER |
 | GET | `/api/pricing/aprobaciones/{id_publico}` | VIEWER (incluye `puede_decidir`) |
-| POST | `/api/pricing/aprobaciones/{id_publico}/decision` | aprobador configurado (`aprobar` / `rechazar` + comentario) |
+| POST | `/api/pricing/aprobaciones/{id_publico}/decision` | aprobador asignado + token del correo |
+| POST | `/api/pricing/aprobaciones/{id_publico}/reenviar` | solicitante, aprobador o ADMIN |
 | POST | `/api/pricing/aprobaciones/{id_publico}/cancelar` | solicitante o ADMIN |
 | GET | `/api/internal/mail-status` | ADMIN — qué variables faltan (nunca sus valores) |
 | POST | `/api/internal/test-mail` `{"to": "..."}` | ADMIN — correo de prueba; devuelve el status de Graph |
 
 ## Prueba en Azure
 1. Desplegar la imagen; en el log de arranque debe salir `Correo por Graph habilitado. Remitente: atcol@agpglass.com.`
-2. `GET /api/internal/mail-status` → `configurado: true`.
+2. `GET /api/internal/mail-status` → `configurado: true`, `proceso_activo: true`.
 3. `POST /api/internal/test-mail` con un correo `@agpglass.com` → `graph_status: 202` y el correo llega.
-4. Con `Correo.EnvioHabilitado=1`, solicitar una aprobación de prueba y revisar la fila en `App_Finanzas_Pricing_Correo`.
+4. Con `Correo.EnvioHabilitado=1`, solicitar una aprobación de prueba, revisar la fila en `App_Finanzas_Pricing_Correo`
+   y comprobar que abrir el enlace no cambia el estado de la solicitud.
 
 ## Seguimiento
 ```sql
@@ -51,8 +79,3 @@ FROM dbo.App_Finanzas_Pricing_Correo ORDER BY IdCorreo DESC;
 ```
 Un correo que quede en `enviando` (caída del contenedor en pleno envío) no se reintenta solo, para no duplicar:
 revisar en el buzón de enviados de `MAIL_SENDER` y, si no salió, `UPDATE ... SET Estado = 'pendiente'`.
-
-## Pendiente
-- Página `aprobacion.html` en el frontend (destino de los botones Aprobar / Rechazar del correo).
-- Que el frontend llame a `POST .../aprobacion` en lugar del `mailto:` del piloto, y deje de hacer `PUT` de
-  cotizaciones sin cambios reales (editar una `aprobada` la devuelve a `abierta`).

@@ -1,12 +1,14 @@
-"""Plantillas HTML de los correos de Pricing. Todo dato dinamico pasa por _e() (html.escape)."""
+﻿"""Plantillas HTML de los correos de Pricing. Todo dato dinamico pasa por _e() (html.escape)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from html import escape
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
-COLOMBIA_TZ = timezone(timedelta(hours=-5), "COT")
+# Explicito IANA: el contenedor corre en UTC. Requiere el paquete tzdata (requirements.txt).
+COLOMBIA_TZ = ZoneInfo("America/Bogota")
 
 ESTADOS = {
     "abierta": "Abierta",
@@ -47,8 +49,15 @@ def _fecha_local(iso: str | None) -> str:
     return _e(dt.astimezone(COLOMBIA_TZ).strftime("%Y-%m-%d %H:%M"))
 
 
-def aprobacion_url(base_url: str, id_publico: str) -> str:
-    return f"{(base_url or '').rstrip('/')}/aprobacion.html?id={quote(str(id_publico), safe='')}"
+def aprobacion_url(base_url: str, id_publico: str, accion: str | None = None, token: str | None = None) -> str:
+    """Abrir el enlace (GET) solo carga aprobacion.html: nunca cambia estado.
+    El token va en el fragmento (#t=) para que no llegue a servidores, proxies ni logs."""
+    url = f"{(base_url or '').rstrip('/')}/aprobacion.html?id={quote(str(id_publico), safe='')}"
+    if accion:
+        url += f"&accion={quote(accion, safe='')}"
+    if token:
+        url += f"#t={quote(token, safe='')}"
+    return url
 
 
 def _shell(titulo: str, cuerpo: str) -> str:
@@ -94,16 +103,16 @@ def _resumen_cotizacion(a: dict) -> list[tuple[str, str]]:
     ]
 
 
-def render_solicitud(a: dict, base_url: str) -> str:
-    url = aprobacion_url(base_url, a["id_publico"])
+def render_solicitud(a: dict, base_url: str, token: str, horas: int) -> str:
     cuerpo = (
         "<p>Hay una cotizacion pendiente de tu aprobacion:</p>"
         + _kv_table(_resumen_cotizacion(a))
         + "<p style=\"margin:20px 0\">"
-        + _button(f"{url}&accion=aprobar", "Aprobar", "#1b7f5c")
-        + _button(f"{url}&accion=rechazar", "Rechazar", "#b3261e")
+        + _button(aprobacion_url(base_url, a["id_publico"], "aprobar", token), "Aprobar", "#1b7f5c")
+        + _button(aprobacion_url(base_url, a["id_publico"], "rechazar", token), "Rechazar", "#b3261e")
         + "</p><p style=\"font-size:12px;color:#6b7780\">Los botones abren Pricing Studio con tu sesion "
-        "corporativa para confirmar la decision (el rechazo pide un comentario).</p>"
+        "corporativa; la decision solo se registra cuando la confirmas alli (el rechazo pide un comentario). "
+        f"El enlace es personal, sirve una sola vez y vence en {_e(horas)} horas.</p>"
     )
     return _shell("Aprobacion de cotizacion requerida", cuerpo)
 
