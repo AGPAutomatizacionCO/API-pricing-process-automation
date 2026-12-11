@@ -33,7 +33,7 @@ def main() -> int:
     ap.add_argument("--formulas")
     ap.add_argument("--cotizaciones", action="append", default=[])
     ap.add_argument("--superseded-out", default="formulas_versiones_anteriores.json",
-                    help="archivo donde se guardan las versiones anteriores de formulas repetidas")
+                    help="archivo donde se guardan las versiones anteriores de variantes repetidas")
     ap.add_argument("--apply", action="store_true", help="escribe en la base (sin esto: dry-run)")
     args = ap.parse_args()
     if not args.formulas and not args.cotizaciones:
@@ -53,11 +53,12 @@ def main() -> int:
         if reemplazadas:
             Path(args.superseded_out).write_text(
                 json.dumps(reemplazadas, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"[formula] {len(reemplazadas)} versiones anteriores de codigos repetidos "
+            print(f"[formula] {len(reemplazadas)} versiones anteriores de variantes repetidas "
                   f"-> {args.superseded_out} (revisar con el area funcional)")
         stats["reemplazadas"] = len(reemplazadas)
         for legacy in vigentes:
-            key = str(legacy.get("code"))
+            key = " · ".join(str(x) for x in (legacy.get("code"), legacy.get("tono"), legacy.get("tipoProd"),
+                                              "PVB-T" if legacy.get("pvbT") else "") if x)
             try:
                 payload = lm.map_formula(legacy)
             except ValidationError as exc:
@@ -65,13 +66,11 @@ def main() -> int:
                 report("formula", key, "INVALIDA", str(exc.errors()[0]["msg"]))
                 continue
             if repo:
-                try:
-                    repo.get_formula(payload["code"])
+                if repo.find_formula_id(repo.formula_key(payload)) is not None:
                     stats["omitidas"] += 1
                     report("formula", key, "ya existe, omitida")
                     continue
-                except repo.NotFound:
-                    repo.create_formula(payload, user=MIGRATION_USER, ip=None)
+                repo.create_formula(payload, user=MIGRATION_USER, ip=None)
             stats["ok"] += 1
             report("formula", key, "migrada" if repo else "lista (dry-run)")
 

@@ -31,7 +31,10 @@ def test_map_formula_splits_columns_and_detail():
     p = lm.map_formula({"code": " L1 ", "nivel": "3", "area": "0,5357", "rechPct": 0.1,
                         "rows": [{"item": 1}], "savedAt": "x"})
     assert p["code"] == "L1" and p["area"] == 0.5357 and p["nivel"] == "3"
-    assert p["detalle"] == {"rows": [{"item": 1}], "savedAt": "x"}
+    # el detalle es la entrada completa, sin tocar (los valores exactos viven ahi)
+    assert p["detalle"] == {"code": " L1 ", "nivel": "3", "area": "0,5357", "rechPct": 0.1,
+                            "rows": [{"item": 1}], "savedAt": "x"}
+    assert p["tono"] == "" and p["tipo_prod"] == "" and p["pvb_t"] is False
 
 
 def test_map_formula_rejects_out_of_range():
@@ -58,3 +61,28 @@ def test_map_cotizacion():
 def test_map_cotizacion_rejects_missing_fecha():
     with pytest.raises(ValidationError):
         lm.map_cotizacion({"id": "COT-1", "snapshot": {}})
+
+
+def test_variants_of_same_code_are_distinct_formulas():
+    items = [
+        {"code": "L21-1", "tono": "Clear", "tipoProd": "PBS/POS", "savedAt": "29/7/2026, 8:07:54 a. m."},
+        {"code": "L21-1", "tono": "Gray Medium", "tipoProd": "PBS/POS", "savedAt": "29/7/2026, 8:32:50 a. m."},
+        {"code": "L21-1", "tono": "Clear", "tipoProd": "LAT", "savedAt": "27/8/2026, 3:25:46 p. m."},
+        {"code": "L21-1", "tono": "Clear", "tipoProd": "LAT", "pvbT": True, "savedAt": "27/8/2026, 3:30:00 p. m."},
+    ]
+    kept, superseded = lm.pick_latest_formulas(items)
+    assert len(kept) == 4 and superseded == []
+
+
+def test_repeated_variant_keeps_latest_case_insensitive():
+    items = [
+        {"code": "L21-1", "tono": "Clear", "tipoProd": "LAT", "savedAt": "1/8/2026, 1:00:00 p. m.", "costoTotal": 1},
+        {"code": "l21-1", "tono": "clear", "tipoProd": "LAT", "savedAt": "2/8/2026, 1:00:00 p. m.", "costoTotal": 2},
+    ]
+    kept, superseded = lm.pick_latest_formulas(items)
+    assert [k["costoTotal"] for k in kept] == [2] and [s["costoTotal"] for s in superseded] == [1]
+
+
+def test_map_formula_variant_columns():
+    p = lm.map_formula({"code": "L88-6", "tono": " White ", "tipoProd": "LAT", "pvbT": True, "rows": []})
+    assert (p["code"], p["tono"], p["tipo_prod"], p["pvb_t"]) == ("L88-6", "White", "LAT", True)

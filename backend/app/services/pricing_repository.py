@@ -1,6 +1,8 @@
 import json
 from typing import Any
 
+import pyodbc
+
 from app.core.db import get_connection
 
 
@@ -242,9 +244,12 @@ def delete_cotizacion(codigo: str, *, user: dict, ip: str | None) -> None:
 
 
 # ───────────────────────── Formulas ─────────────────────────
+# Una formula se identifica por su VARIANTE: codigo + tono + clasificacion (TipoProd) + PVB-T, igual que en el
+# Paso 2 del cotizador. Se direcciona por IdFormula. DetalleJson guarda la entrada completa del cotizador
+# (valores exactos); las columnas son copias para buscar y reportar.
 
 _FM_COLS = """
-    IdFormula, Code, Nombre, Nivel, Geo, TipoProd, Area, EspesorMm, RechPct,
+    IdFormula, Code, Tono, TipoProd, PvbT, Nombre, Nivel, Geo, Area, EspesorMm, RechPct,
     EmpqM2, PintM2, TecoM2, CostoTotal, CreadoPor, CreadoEnUtc, ModificadoPor,
     ModificadoEnUtc, RowVer
 """
@@ -256,8 +261,9 @@ def _num(v):
 
 def _fm_row(row, with_detail: bool = False) -> dict[str, Any]:
     data = {
-        "id": row.IdFormula, "code": row.Code, "nombre": row.Nombre, "nivel": row.Nivel,
-        "geo": row.Geo, "tipo_prod": row.TipoProd, "area": _num(row.Area),
+        "id": row.IdFormula, "code": row.Code, "tono": row.Tono, "tipo_prod": row.TipoProd,
+        "pvb_t": bool(row.PvbT), "nombre": row.Nombre, "nivel": row.Nivel,
+        "geo": row.Geo, "area": _num(row.Area),
         "espesor_mm": _num(row.EspesorMm), "rech_pct": _num(row.RechPct),
         "empq_m2": _num(row.EmpqM2), "pint_m2": _num(row.PintM2), "teco_m2": _num(row.TecoM2),
         "costo_total": _num(row.CostoTotal), "creado_por": row.CreadoPor,
@@ -272,34 +278,44 @@ def _fm_row(row, with_detail: bool = False) -> dict[str, Any]:
 
 def _fm_params(p: dict) -> tuple:
     return (
-        p.get("nombre"), p.get("nivel"), p.get("geo"), p.get("tipo_prod"), p.get("area"),
+        p.get("nombre"), p.get("nivel"), p.get("geo"), p.get("area"),
         p.get("espesor_mm"), p.get("rech_pct"), p.get("empq_m2"), p.get("pint_m2"),
         p.get("teco_m2"), p.get("costo_total"), json.dumps(p["detalle"], ensure_ascii=False),
     )
 
 
-def list_formulas(*, q: str | None, limit: int, offset: int) -> list[dict]:
+def formula_key(p: dict) -> tuple[str, str, str, bool]:
+    return ((p.get("code") or "").strip(), (p.get("tono") or "").strip(),
+            (p.get("tipo_prod") or "").strip(), bool(p.get("pvb_t")))
+
+
+def _key_text(key: tuple) -> str:
+    code, tono, tipo, pvb = key
+    return " · ".join(x for x in (code, tono, tipo, "PVB-T" if pvb else "") if x)
+
+
+def list_formulas(*, q: str | None, limit: int, offset: int, with_detail: bool = False) -> list[dict]:
     like = f"%{q}%" if q else None
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             f"""
-            SELECT {_FM_COLS} FROM dbo.App_Finanzas_Pricing_Formula
-            WHERE Eliminada = 0 AND (? IS NULL OR Code LIKE ? OR Nombre LIKE ?)
-            ORDER BY Code
+            SELECT {_FM_COLS}{", DetalleJson" if with_detail else ""} FROM dbo.App_Finanzas_Pricing_Formula
+            WHERE Eliminada = 0 AND (? IS NULL OR Code LIKE ? OR Nombre LIKE ? OR Tono LIKE ?)
+            ORDER BY Code, Tono, TipoProd, PvbT, IdFormula
             OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
             """,
-            q, like, like, offset, limit,
+            q, like, like, like, offset, limit,
         )
-        return [_fm_row(r) for r in cur.fetchall()]
+        return [_fm_row(r, with_detail=with_detail) for r in cur.fetchall()]
 
 
-def get_formula(code: str) -> dict:
+def get_formula(formula_id: int) -> dict:
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
-            f"SELECT {_FM_COLS}, DetalleJson FROM dbo.App_Finanzas_Pricing_Formula WHERE Code = ? AND Eliminada = 0",
-            code,
+            f"SELECT {_FM_COLS}, DetalleJson FROM dbo.App_Finanzas_Pricing_Formula WHERE IdFormula = ? AND Eliminada = 0",
+            formula_id,
         )
         row = cur.fetchone()
         if not row:
@@ -307,64 +323,103 @@ def get_formula(code: str) -> dict:
         return _fm_row(row, with_detail=True)
 
 
-def create_formula(payload: dict, *, user: dict, ip: str | None) -> dict:
+def find_formula_id(key: tuple[str, str, str, bool]) -> int | None:
     with get_connection() as conn:
         cur = conn.cursor()
-        cur.execute("SELECT 1 FROM dbo.App_Finanzas_Pricing_Formula WHERE Code = ? AND Eliminada = 0", payload["code"])
-        if cur.fetchone():
-            raise Conflict("Ya existe una formula con ese codigo.")
         cur.execute(
-            """
-            INSERT INTO dbo.App_Finanzas_Pricing_Formula
-                (Code, Nombre, Nivel, Geo, TipoProd, Area, EspesorMm, RechPct,
-                 EmpqM2, PintM2, TecoM2, CostoTotal, DetalleJson, CreadoPor)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            payload["code"], *_fm_params(payload), user["email"],
+            """SELECT IdFormula FROM dbo.App_Finanzas_Pricing_Formula
+               WHERE Code = ? AND Tono = ? AND TipoProd = ? AND PvbT = ? AND Eliminada = 0""",
+            *key,
         )
-        _write_audit(cur, user=user, evento="FORMULA_CREADA", entidad="Formula",
-                     entidad_id=payload["code"], ip=ip)
-        conn.commit()
-    return get_formula(payload["code"])
+        row = cur.fetchone()
+        return row.IdFormula if row else None
 
 
-def update_formula(code: str, payload: dict, etag: str, *, user: dict, ip: str | None) -> dict:
+def create_formula(payload: dict, *, user: dict, ip: str | None) -> dict:
+    key = formula_key(payload)
     with get_connection() as conn:
         cur = conn.cursor()
+        cur.execute(
+            """SELECT 1 FROM dbo.App_Finanzas_Pricing_Formula WITH (UPDLOCK, HOLDLOCK)
+               WHERE Code = ? AND Tono = ? AND TipoProd = ? AND PvbT = ? AND Eliminada = 0""",
+            *key,
+        )
+        if cur.fetchone():
+            raise Conflict(f"Ya existe la formula {_key_text(key)}.")
+        try:
+            cur.execute(
+                """
+                INSERT INTO dbo.App_Finanzas_Pricing_Formula
+                    (Code, Tono, TipoProd, PvbT, Nombre, Nivel, Geo, Area, EspesorMm, RechPct,
+                     EmpqM2, PintM2, TecoM2, CostoTotal, DetalleJson, CreadoPor)
+                OUTPUT INSERTED.IdFormula
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                *key, *_fm_params(payload), user["email"],
+            )
+            new_id = cur.fetchone()[0]
+        except pyodbc.IntegrityError:
+            raise Conflict(f"Ya existe la formula {_key_text(key)}.")
+        _write_audit(cur, user=user, evento="FORMULA_CREADA", entidad="Formula",
+                     entidad_id=str(new_id), ip=ip,
+                     detalle={"variante": _key_text(key), "costo_total": payload.get("costo_total")})
+        conn.commit()
+    return get_formula(new_id)
+
+
+def update_formula(formula_id: int, payload: dict, etag: str, *, user: dict, ip: str | None) -> dict:
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT Code, Tono, TipoProd, PvbT, CostoTotal, DetalleJson, RowVer
+               FROM dbo.App_Finanzas_Pricing_Formula WITH (UPDLOCK, HOLDLOCK)
+               WHERE IdFormula = ? AND Eliminada = 0""",
+            formula_id,
+        )
+        prev = cur.fetchone()
+        if not prev:
+            raise NotFound("Formula no encontrada.")
+        if bytes(prev.RowVer) != _from_etag(etag):
+            raise Conflict("La formula fue modificada por otra persona. Recarga y reintenta.")
         cur.execute(
             """
             UPDATE dbo.App_Finanzas_Pricing_Formula
-               SET Nombre = ?, Nivel = ?, Geo = ?, TipoProd = ?, Area = ?, EspesorMm = ?,
+               SET Nombre = ?, Nivel = ?, Geo = ?, Area = ?, EspesorMm = ?,
                    RechPct = ?, EmpqM2 = ?, PintM2 = ?, TecoM2 = ?, CostoTotal = ?,
                    DetalleJson = ?, ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
-             WHERE Code = ? AND Eliminada = 0 AND RowVer = ?
+             WHERE IdFormula = ? AND Eliminada = 0
             """,
-            *_fm_params(payload), user["email"], code, _from_etag(etag),
+            *_fm_params(payload), user["email"], formula_id,
         )
-        if cur.rowcount == 0:
-            cur.execute("SELECT 1 FROM dbo.App_Finanzas_Pricing_Formula WHERE Code = ? AND Eliminada = 0", code)
-            if not cur.fetchone():
-                raise NotFound("Formula no encontrada.")
-            raise Conflict("La formula fue modificada por otra persona. Recarga y reintenta.")
+        key = (prev.Code, prev.Tono, prev.TipoProd, bool(prev.PvbT))
+        # La version anterior completa queda en la auditoria: los costos de una formula no se pierden al editarla.
         _write_audit(cur, user=user, evento="FORMULA_ACTUALIZADA", entidad="Formula",
-                     entidad_id=code, ip=ip)
+                     entidad_id=str(formula_id), ip=ip,
+                     detalle={"variante": _key_text(key),
+                              "costo_total_anterior": _num(prev.CostoTotal),
+                              "costo_total_nuevo": payload.get("costo_total"),
+                              "anterior": json.loads(prev.DetalleJson)})
         conn.commit()
-    return get_formula(code)
+    return get_formula(formula_id)
 
 
-def delete_formula(code: str, *, user: dict, ip: str | None) -> None:
+def delete_formula(formula_id: int, *, user: dict, ip: str | None) -> None:
+    """Borrado logico (Eliminada = 1): la fila y su detalle se conservan."""
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
             """
             UPDATE dbo.App_Finanzas_Pricing_Formula
                SET Eliminada = 1, ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
-             WHERE Code = ? AND Eliminada = 0
+            OUTPUT INSERTED.Code, INSERTED.Tono, INSERTED.TipoProd, INSERTED.PvbT
+             WHERE IdFormula = ? AND Eliminada = 0
             """,
-            user["email"], code,
+            user["email"], formula_id,
         )
-        if cur.rowcount == 0:
+        row = cur.fetchone()
+        if not row:
             raise NotFound("Formula no encontrada.")
         _write_audit(cur, user=user, evento="FORMULA_ELIMINADA", entidad="Formula",
-                     entidad_id=code, ip=ip)
+                     entidad_id=str(formula_id), ip=ip,
+                     detalle={"variante": _key_text((row.Code, row.Tono, row.TipoProd, bool(row.PvbT)))})
         conn.commit()

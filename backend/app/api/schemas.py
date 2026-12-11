@@ -1,7 +1,8 @@
-﻿from datetime import date
+﻿import json
+from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class PiezaIn(BaseModel):
@@ -38,11 +39,14 @@ class EstadoIn(BaseModel):
     estado: Literal["abierta", "archivada"]
 
 
+FORMULA_DETALLE_MAX = 256 * 1024   # una formula real ocupa ~2-3 KB
+
+
 class FormulaIn(BaseModel):
+    """Contenido editable de una formula. La variante (code, tono, tipo_prod, pvb_t) no cambia al editar."""
     nombre: str | None = Field(None, max_length=300)
     nivel: str | None = Field(None, max_length=10)
     geo: str | None = Field(None, max_length=50)
-    tipo_prod: str | None = Field(None, max_length=100)
     area: float | None = Field(None, ge=0)
     espesor_mm: float | None = Field(None, ge=0)
     rech_pct: float | None = Field(None, ge=0, le=1)
@@ -50,11 +54,35 @@ class FormulaIn(BaseModel):
     pint_m2: float | None = None
     teco_m2: float | None = None
     costo_total: float | None = None
+    # La entrada completa del cotizador tal como la guarda el Paso 2 (fuente fiel de los valores;
+    # las columnas de arriba son copias para buscar y reportar).
     detalle: dict[str, Any]
+
+    @field_validator("detalle")
+    @classmethod
+    def _detalle_tamano(cls, v: dict[str, Any]) -> dict[str, Any]:
+        if len(json.dumps(v, ensure_ascii=False)) > FORMULA_DETALLE_MAX:
+            raise ValueError("El detalle de la formula es demasiado grande.")
+        return v
 
 
 class FormulaCreate(FormulaIn):
     code: str = Field(..., min_length=1, max_length=50)
+    tono: str = Field("", max_length=50)
+    tipo_prod: str = Field("", max_length=100)
+    pvb_t: bool = False
+
+    @field_validator("code", "tono", "tipo_prod")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        return (v or "").strip()
+
+    @field_validator("code")
+    @classmethod
+    def _code_no_vacio(cls, v: str) -> str:
+        if not v:
+            raise ValueError("El codigo es obligatorio.")
+        return v
 
 
 class SolicitudAprobacionIn(BaseModel):
