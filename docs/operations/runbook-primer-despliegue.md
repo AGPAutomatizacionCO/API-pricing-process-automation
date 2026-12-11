@@ -29,14 +29,21 @@ az webapp config appsettings set -g AGP-Colombia -n pricing-process-automation -
   (`@Microsoft.KeyVault(VaultName=…;SecretName=…)`) con un secreto **propio de pricing** (no reutilizar `AGPCOL-USER/PASSWORD`, que usan otras apps).
 - Anotar los valores anteriores antes de cambiar (rollback).
 
-## 3. Excluir `/api` de Easy Auth (decisión de seguridad: revisar con TI)
-Hoy Easy Auth exige login en todo (`RedirectToLoginPage`, sin rutas excluidas). Un `Authorization: Bearer` de MSAL puede chocar con Easy Auth. La API valida el JWT
-por sí misma (firma, `aud`, `iss`, `tid`, `exp`, scope y rol), así que se excluye `/api/*` y `/auth/me`:
+## 3. Easy Auth: NO excluir `/api/*` ni `/auth/me` (corregido 2026-12-11)
+Mientras la API funcione en modo Easy Auth (`EASY_AUTH_ENABLED=true`, `MSAL_AUTH_ENABLED=false`), `/api/*` **debe** pasar
+por Easy Auth: es Easy Auth quien inyecta `x-ms-client-principal` y descarta el que mande el cliente. nginx reenvía ese
+header tal cual (no puede distinguir uno legítimo de uno falsificado). Con `/api/*` en `excludedPaths`, la identidad que
+recibe la API no es confiable. La API responde 401 si Easy Auth está activo y no llega el header.
+
+`globalValidation.excludedPaths` debe quedar vacío (o sin `/api/*` ni `/auth/me`). `/auth/me` (de la API) no lo usa el
+frontend: el cotizador consulta `/.auth/me`, que es el endpoint propio de Easy Auth y no se ve afectado.
+
+Verificación (sin cookie de sesión, con un header falsificado): debe responder **302 al login** (o 401), nunca 200:
 ```bash
-az rest --method get --url "https://management.azure.com/subscriptions/bd16e31f-bdf1-4006-8d32-617df0c1e092/resourceGroups/AGP-Colombia/providers/Microsoft.Web/sites/pricing-process-automation/config/authsettingsV2?api-version=2023-12-01" > authsettingsV2.backup.json
-# editar globalValidation.excludedPaths = ["/api/*", "/auth/me"] y aplicar con az rest --method put … (ver backup para rollback)
+FAKE=$(printf '{"claims":[{"typ":"preferred_username","val":"admin@agpglass.com"}]}' | base64 -w0)
+curl -s -o /dev/null -w '%{http_code}\n' -H "x-ms-client-principal: $FAKE" https://<host>/api/pricing/cotizaciones
 ```
-Efecto: `/api/*` queda accesible sin cookie de Easy Auth, **protegido solo por el JWT**. Verificar con una petición sin token: debe dar **401** de la API, nunca 200.
+Excluir `/api/*` solo tendría sentido al pasar a MSAL (Bearer), y entonces con `EASY_AUTH_ENABLED=false` en la API.
 
 ## 4. Primer despliegue del sidecar
 Desde GitHub → Actions → **CD** (rama `main`) → aprobar el entorno `prod`. El job registra la imagen anterior y crea el sidecar `api` (puerto 5000).

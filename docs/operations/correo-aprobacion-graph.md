@@ -79,3 +79,38 @@ FROM dbo.App_Finanzas_Pricing_Correo ORDER BY IdCorreo DESC;
 ```
 Un correo que quede en `enviando` (caída del contenedor en pleno envío) no se reintenta solo, para no duplicar:
 revisar en el buzón de enviados de `MAIL_SENDER` y, si no salió, `UPDATE ... SET Estado = 'pendiente'`.
+
+## Seguridad del despliegue
+### Easy Auth
+- `/api/*` y `/auth/me` **no** van en `excludedPaths` (ver `runbook-primer-despliegue.md` §3). Sin Easy Auth en la ruta,
+  `x-ms-client-principal` podría falsificarse: nginx lo reenvía tal cual.
+- Con `EASY_AUTH_ENABLED=true`, una petición sin ese header recibe 401. El usuario local de desarrollo solo existe con
+  `EASY_AUTH_ENABLED=false`, `APP_ENV=local` y fuera de App Service (`WEBSITE_SITE_NAME` ausente).
+- `WEBSITE_AUTH_PRESERVE_URL_FRAGMENT=true`: conserva el `#t=` del enlace del correo tras el login de Easy Auth.
+
+### Roles de la API (app settings)
+Listas de correos **separadas por coma** (sin espacios significativos, sin comillas, mayúsculas indiferentes). Si un
+correo aparece en varias, gana el rol mayor. Quien no esté en ninguna recibe 403 en toda la API.
+```
+ADMIN_USERS=correo1@agpglass.com,correo2@agpglass.com
+ANALYST_USERS=correo3@agpglass.com,correo4@agpglass.com
+VIEWER_USERS=correo5@agpglass.com
+```
+| Rol | Puede |
+|---|---|
+| VIEWER | ver cotizaciones, fórmulas y solicitudes de aprobación |
+| ANALYST | además crear/editar cotizaciones, enviarlas a aprobación, cancelar las propias |
+| ADMIN | además eliminar, administrar fórmulas, cancelar cualquiera, `/api/internal/*` |
+
+Aprobar no depende del rol: solo el aprobador asignado (`Aprobacion.Aprobadores` al solicitar), que debe estar en
+alguna lista (al menos VIEWER) para poder entrar a la API. `ACCESS_POLICY_ENABLED` debe quedar en `true` (con `false`
+todo usuario autenticado sería ADMIN).
+
+### Credenciales federadas (OIDC) de GitHub
+Solo hacen login a Azure el job `deploy` de `cd.yml` (entorno `prod`, o `prod-auto` si `AUTO_DEPLOY_ENABLED=true`) y
+`db-migrate.yml` (entorno `prod`). Ningún job sin entorno inicia sesión.
+| Credencial (subject) | ¿Se usa? |
+|---|---|
+| `repo:AGPAutomatizacionCO/API-pricing-process-automation:environment:prod` | Sí (con aprobación de revisores) |
+| `...:environment:prod-auto` | Solo si se activa el ADR-001 (`AUTO_DEPLOY_ENABLED=true`). Hoy está apagado: **eliminarla** y recrearla si el ADR se aprueba |
+| `...:ref:refs/heads/main` | **No** (el build se movió al job de `prod`): **eliminarla** |
