@@ -18,7 +18,8 @@ router = APIRouter(
 def get_current_user(request: Request):
     try:
         user = get_authenticated_user(request)
-        access_user = require_user_in_access_list(user["email"], user.get("app_roles"))
+        access_user = require_user_in_access_list(
+            user["email"], user.get("app_roles"), email_from_easy_auth_claims=bool(user.get("email_from_claims")))
 
         response_user = {
             "username": user["email"],
@@ -71,7 +72,8 @@ def get_current_user(request: Request):
 @router.get("/test-protected")
 def test_protected(request: Request):
     user = get_authenticated_user(request)
-    access_user = require_user_in_access_list(user["email"], user.get("app_roles"))
+    access_user = require_user_in_access_list(
+            user["email"], user.get("app_roles"), email_from_easy_auth_claims=bool(user.get("email_from_claims")))
 
     return {
         "status": "ok",

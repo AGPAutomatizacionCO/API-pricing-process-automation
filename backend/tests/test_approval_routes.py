@@ -57,11 +57,17 @@ def test_id_publico_invalido(monkeypatch):
 
 
 def test_ver_marca_puede_decidir(monkeypatch):
+    from app.services import user_repository
+    monkeypatch.setattr(user_repository, "is_active_approver", lambda e, cur=None: True)
     as_role(monkeypatch, "VIEWER", email="MGalindo@agpglass.com")
     monkeypatch.setattr(repo, "get_aprobacion", lambda i: {"id_publico": i, "estado": "pendiente",
                                                            "aprobador_asignado": "mgalindo@agpglass.com"})
     assert client.get(f"/api/pricing/aprobaciones/{ID}").json()["data"]["puede_decidir"] is True
     as_role(monkeypatch, "ADMIN", email="otro@agpglass.com")
+    assert client.get(f"/api/pricing/aprobaciones/{ID}").json()["data"]["puede_decidir"] is False
+    # Aprobador asignado pero desactivado (o sin PuedeAprobar) en Usuarios y roles: no puede decidir.
+    as_role(monkeypatch, "VIEWER", email="mgalindo@agpglass.com")
+    monkeypatch.setattr(user_repository, "is_active_approver", lambda e, cur=None: False)
     assert client.get(f"/api/pricing/aprobaciones/{ID}").json()["data"]["puede_decidir"] is False
 
 
