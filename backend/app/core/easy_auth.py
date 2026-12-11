@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 from typing import Any
 
 from fastapi import HTTPException, Request, status
@@ -31,6 +32,11 @@ def _get_claim(principal: dict[str, Any], claim_type: str) -> str | None:
     return None
 
 
+def running_in_app_service() -> bool:
+    # App Service define WEBSITE_SITE_NAME en todos los contenedores del sitio.
+    return bool(os.environ.get("WEBSITE_SITE_NAME"))
+
+
 def get_authenticated_user(request: Request) -> dict[str, Any]:
     settings = get_settings()
 
@@ -39,11 +45,20 @@ def get_authenticated_user(request: Request) -> dict[str, Any]:
         # Con un Bearer presente, un token invalido es 401: no se cae a otros metodos.
         return validate_bearer_token(authorization[7:].strip())
 
-    # Los headers x-ms-* solo son confiables si Easy Auth esta activo en el App Service;
-    # si no, cualquier cliente podria falsificarlos.
+    # Los headers x-ms-* solo son confiables si Easy Auth esta activo en el App Service Y la ruta no esta
+    # en excludedPaths (Easy Auth los inyecta y descarta los que manda el cliente). nginx los reenvia tal cual:
+    # no puede distinguir el header legitimo de uno falsificado. Por eso /api/* NO debe excluirse de Easy Auth.
     principal_raw = (
         request.headers.get("x-ms-client-principal") if settings.easy_auth_enabled else None
     )
+
+    if settings.easy_auth_enabled and not principal_raw:
+        # Defensa: con Easy Auth activo, una peticion sin identidad nunca se atiende (ni cae al usuario local).
+        # Si pasa con sesion valida, la ruta esta excluida de Easy Auth (revisar excludedPaths).
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required (Easy Auth identity header missing).",
+        )
 
     if principal_raw:
         principal = _decode_easy_auth_principal(principal_raw)
@@ -77,7 +92,9 @@ def get_authenticated_user(request: Request) -> dict[str, Any]:
             "claims": principal.get("claims") or [],
         }
 
-    if settings.app_env == "local" and settings.local_auth_enabled:
+    # Usuario local de desarrollo: solo con Easy Auth apagado, APP_ENV=local y fuera de App Service.
+    # (APP_ENV vale 'local' por defecto: si faltara la variable en Azure, esto evita entrar sin login.)
+    if settings.app_env == "local" and settings.local_auth_enabled and not running_in_app_service():
         return {
             "user_id": "local-dev-user",
             "email": settings.local_auth_email.lower(),

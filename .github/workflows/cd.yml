@@ -1,4 +1,4 @@
-name: CD
+﻿name: CD
 
 # Una sola web app (pricing-process-automation): la API corre como contenedor sidecar "api"
 # junto al frontend (contenedor "main"). Cada release de la API solo toca el sidecar.
@@ -40,6 +40,7 @@ jobs:
   # no falla ni despliega nada.
   configured:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       ok: ${{ steps.chk.outputs.ok }}
     steps:
@@ -60,6 +61,7 @@ jobs:
   policy:
     needs: [configured]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       env: ${{ steps.p.outputs.env }}
     permissions:
@@ -103,6 +105,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -116,36 +119,32 @@ jobs:
       - run: python -m pytest tests -q
         working-directory: backend
 
-  build:
-    needs: [configured, test]
-    if: needs.configured.outputs.ok == 'true' && github.event.inputs.image_tag == ''
+  # Build y deploy en UN solo job dentro del entorno de produccion: el unico login a Azure ocurre despues de la
+  # aprobacion, con la credencial federada environment:prod (o prod-auto si el ADR-001 se activa).
+  # Asi no hace falta la credencial ref:refs/heads/main, que daria acceso a Azure sin aprobacion.
+  deploy:
+    needs: [configured, test, policy]
+    if: needs.configured.outputs.ok == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # prod = con revisores obligatorios (por defecto). prod-auto solo aplica si se aprueba el ADR-001.
+    environment: ${{ needs.policy.outputs.env }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event.inputs.image_tag == ''
+
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - name: Build y push a ACR (tag = SHA, inmutable; no se usa latest)
+
+      - name: Build y push a ACR (tag = SHA, inmutable; no se usa latest). Se omite al redesplegar por tag.
+        if: github.event.inputs.image_tag == ''
         run: |
           az acr login --name "$ACR_NAME"
           docker build -t "$ACR_LOGIN_SERVER/$IMAGE_NAME:${{ github.sha }}" .
           docker push "$ACR_LOGIN_SERVER/$IMAGE_NAME:${{ github.sha }}"
-
-  deploy:
-    needs: [configured, build, policy]
-    # build se omite en redespliegues por tag; igual se permite continuar.
-    if: always() && needs.configured.outputs.ok == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped')
-    runs-on: ubuntu-latest
-    # prod = con revisores obligatorios (por defecto). prod-auto solo aplica si se aprueba el ADR-001.
-    environment: ${{ needs.policy.outputs.env }}
-    steps:
-      - uses: azure/login@v2
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Registrar version actual del sidecar (para rollback)
         run: |

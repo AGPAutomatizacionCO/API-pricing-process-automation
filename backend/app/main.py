@@ -1,9 +1,13 @@
+﻿import asyncio
+import contextlib
+import logging
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes.approval_routes import router as approval_router
 from app.api.routes.auth_routes import router as auth_router
 from app.api.routes.db_routes import router as db_router
 from app.api.routes.health_routes import router as health_router
@@ -11,15 +15,30 @@ from app.api.routes.pricing_routes import router as pricing_router
 
 from app.core.audit_logger import ensure_log_files
 from app.core.config import get_settings
+from app.services import mail_service, mail_worker
 
 
 settings = get_settings()
+
+logging.basicConfig(
+    level=settings.log_level.upper(),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_log_files()
+    # Sin GRAPH_*/MAIL_SENDER el correo queda deshabilitado con un warning; la API arranca igual.
+    mail_service.check_configuration_at_startup()
+    worker = None
+    if settings.mail_worker_enabled:
+        worker = asyncio.create_task(mail_worker.run_forever(settings.mail_worker_interval_seconds))
     yield
+    if worker:
+        worker.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await worker
 
 
 app = FastAPI(
@@ -82,6 +101,7 @@ app.include_router(health_router)
 app.include_router(db_router)
 app.include_router(auth_router)
 app.include_router(pricing_router)
+app.include_router(approval_router)
 
 
 @app.get("/")

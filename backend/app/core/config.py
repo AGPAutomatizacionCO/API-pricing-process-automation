@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,6 +57,18 @@ class Settings(BaseSettings):
 
     log_level: str = "INFO"
     audit_log_enabled: bool = True
+
+    # Correo por Microsoft Graph (App Registration pricing-process-automation-mail, client secret).
+    # Nombres GRAPH_* a proposito: NO usar AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_CLIENT_SECRET,
+    # que DefaultAzureCredential leeria y romperian la Managed Identity de SQL.
+    graph_tenant_id: str = ""
+    graph_client_id: str = ""
+    graph_client_secret: SecretStr = SecretStr("")
+    mail_sender: str = ""
+    # Proceso en segundo plano: envia la bandeja de salida (dbo.App_Finanzas_Pricing_Correo) y
+    # encola el resumen diario. Apagado por defecto (local y pruebas); en Azure MAIL_WORKER_ENABLED=true.
+    mail_worker_enabled: bool = False
+    mail_worker_interval_seconds: int = 60
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),
