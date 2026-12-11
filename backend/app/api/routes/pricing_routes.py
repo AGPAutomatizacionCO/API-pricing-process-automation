@@ -50,7 +50,7 @@ def _require_if_match(if_match: str | None) -> str:
 
 @router.get("/cotizaciones")
 def list_cotizaciones(
-    estado: str | None = Query(None, pattern="^(abierta|archivada)$"),
+    estado: str | None = Query(None, pattern="^(abierta|en_aprobacion|aprobada|archivada)$"),
     cliente: str | None = Query(None, max_length=100),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),

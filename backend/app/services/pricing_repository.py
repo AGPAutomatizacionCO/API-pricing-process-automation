@@ -172,9 +172,11 @@ def update_cotizacion(codigo: str, payload: dict, etag: str, *, user: dict, ip: 
             UPDATE dbo.App_Finanzas_Pricing_Cotizacion
                SET Fecha = ?, UnidadComercial = ?, Cliente = ?, Pm = ?, Programa = ?,
                    PrecioMinAprobado = ?, PrecioTarget = ?, SnapshotJson = ?,
+                   -- Editar una cotizacion aprobada la devuelve a abierta: requiere nueva aprobacion.
+                   Estado = CASE WHEN Estado = 'aprobada' THEN 'abierta' ELSE Estado END,
                    ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
             OUTPUT INSERTED.IdCotizacion
-             WHERE Codigo = ? AND Eliminada = 0 AND RowVer = ?
+             WHERE Codigo = ? AND Eliminada = 0 AND RowVer = ? AND Estado <> 'en_aprobacion'
             """,
             payload["fecha"], payload.get("unidad_comercial"), payload.get("cliente"),
             payload.get("pm"), payload.get("programa"), payload.get("precio_min_aprobado"),
@@ -183,9 +185,12 @@ def update_cotizacion(codigo: str, payload: dict, etag: str, *, user: dict, ip: 
         )
         row = cur.fetchone()
         if not row:
-            cur.execute("SELECT 1 FROM dbo.App_Finanzas_Pricing_Cotizacion WHERE Codigo = ? AND Eliminada = 0", codigo)
-            if not cur.fetchone():
+            cur.execute("SELECT Estado FROM dbo.App_Finanzas_Pricing_Cotizacion WHERE Codigo = ? AND Eliminada = 0", codigo)
+            existing = cur.fetchone()
+            if not existing:
                 raise NotFound("Cotizacion no encontrada.")
+            if existing.Estado == "en_aprobacion":
+                raise Conflict("La cotizacion esta en aprobacion y no se puede editar.")
             raise Conflict("La cotizacion fue modificada por otra persona. Recarga y reintenta.")
         _replace_piezas(cur, row[0], payload.get("piezas", []))
         _write_audit(cur, user=user, evento="COTIZACION_ACTUALIZADA", entidad="Cotizacion",
@@ -201,12 +206,16 @@ def set_estado_cotizacion(codigo: str, estado: str, *, user: dict, ip: str | Non
             """
             UPDATE dbo.App_Finanzas_Pricing_Cotizacion
                SET Estado = ?, ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
-             WHERE Codigo = ? AND Eliminada = 0
+             WHERE Codigo = ? AND Eliminada = 0 AND Estado <> 'en_aprobacion'
             """,
             estado, user["email"], codigo,
         )
         if cur.rowcount == 0:
-            raise NotFound("Cotizacion no encontrada.")
+            cur.execute("SELECT Estado FROM dbo.App_Finanzas_Pricing_Cotizacion WHERE Codigo = ? AND Eliminada = 0", codigo)
+            existing = cur.fetchone()
+            if not existing:
+                raise NotFound("Cotizacion no encontrada.")
+            raise Conflict("La cotizacion esta en aprobacion: se aprueba, rechaza o cancela desde la solicitud.")
         _write_audit(cur, user=user, evento="COTIZACION_ESTADO", entidad="Cotizacion",
                      entidad_id=codigo, ip=ip, detalle={"estado": estado})
         conn.commit()

@@ -1,7 +1,7 @@
-from datetime import date
+﻿from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class PiezaIn(BaseModel):
@@ -55,3 +55,28 @@ class FormulaIn(BaseModel):
 
 class FormulaCreate(FormulaIn):
     code: str = Field(..., min_length=1, max_length=50)
+
+
+class SolicitudAprobacionIn(BaseModel):
+    costo_total: float | None = Field(None, ge=0)
+    precio_min: float | None = Field(None, ge=0)
+    precio_target: float | None = Field(None, ge=0)
+    margen_pct: float | None = None
+    escenario: Literal["minimo", "target"] | None = None
+    huella: str | None = Field(None, max_length=128)
+    snapshot: dict[str, Any]
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["aprobar", "rechazar"]
+    comentario: str | None = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _rechazo_con_comentario(self):
+        if self.decision == "rechazar" and not (self.comentario or "").strip():
+            raise ValueError("El rechazo requiere un comentario.")
+        return self
+
+
+class TestMailIn(BaseModel):
+    to: str = Field(..., min_length=3, max_length=256)
