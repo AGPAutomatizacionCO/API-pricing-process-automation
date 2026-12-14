@@ -51,6 +51,14 @@ def _run(fn: Callable, *args, **kwargs):
 
 # ── Aprobacion ───────────────────────────────────────────────
 
+@router.get("/pricing/aprobadores")
+def aprobadores(user: dict = Depends(_analyst)):
+    """Usuarios que pueden ir en 'Para' del correo de aprobacion (Activo y 'Puede aprobar')."""
+    data = user_repository.list_approvers()
+    return {"status": "ok", "count": len(data), "data": [{"email": e} for e in data],
+            "remitente": get_settings().mail_sender or None}
+
+
 @router.post("/pricing/cotizaciones/{codigo}/aprobacion", status_code=201)
 def solicitar(codigo: str, body: SolicitudAprobacionIn, request: Request, user: dict = Depends(_analyst)):
     data = _run(repo.solicitar_aprobacion, codigo, body.model_dump(mode="json"), user=user, ip=_ip(request))
