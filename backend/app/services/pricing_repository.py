@@ -47,6 +47,41 @@ _COT_COLS = """
 """
 
 
+# Ultima solicitud de aprobacion de cada cotizacion: la base es la fuente de verdad de quien la envio, a quien
+# y como termino, para que todos los navegadores vean lo mismo (antes vivia solo en el navegador de quien envio).
+_ULTIMA_APROBACION = """
+    OUTER APPLY (
+        SELECT TOP 1 a.IdPublico AS ApIdPublico, a.Estado AS ApEstado, a.Solicitante AS ApSolicitante,
+               a.SolicitadoEnUtc AS ApSolicitadoEnUtc, a.AprobadorAsignado AS ApAprobadorAsignado,
+               a.DecididoPor AS ApDecididoPor, a.DecididoEnUtc AS ApDecididoEnUtc, a.Comentario AS ApComentario,
+               a.PrecioMin AS ApPrecioMin, a.PrecioTarget AS ApPrecioTarget, a.HuellaPrecios AS ApHuellaPrecios
+        FROM dbo.App_Finanzas_Pricing_Aprobacion a
+        WHERE a.IdCotizacion = c.IdCotizacion
+        ORDER BY a.SolicitadoEnUtc DESC, a.IdAprobacion DESC
+    ) ap
+"""
+
+
+def _ultima_aprobacion(row) -> dict[str, Any] | None:
+    if getattr(row, "ApIdPublico", None) is None:
+        return None
+    iso = lambda v: v.isoformat() if v is not None else None  # noqa: E731
+    num = lambda v: float(v) if v is not None else None  # noqa: E731
+    return {
+        "id_publico": str(row.ApIdPublico).lower(),
+        "estado": row.ApEstado,
+        "solicitante": row.ApSolicitante,
+        "solicitado_en": iso(row.ApSolicitadoEnUtc),
+        "aprobador_asignado": row.ApAprobadorAsignado,
+        "decidido_por": row.ApDecididoPor,
+        "decidido_en": iso(row.ApDecididoEnUtc),
+        "comentario": row.ApComentario,
+        "precio_min": num(row.ApPrecioMin),
+        "precio_target": num(row.ApPrecioTarget),
+        "huella_precios": row.ApHuellaPrecios,
+    }
+
+
 def _cot_row(row, with_snapshot: bool = False) -> dict[str, Any]:
     data = {
         "id": row.IdCotizacion,
@@ -64,6 +99,7 @@ def _cot_row(row, with_snapshot: bool = False) -> dict[str, Any]:
         "modificado_por": row.ModificadoPor,
         "modificado_en": row.ModificadoEnUtc.isoformat() if row.ModificadoEnUtc else None,
         "etag": _etag(row.RowVer),
+        "aprobacion": _ultima_aprobacion(row),
     }
     if with_snapshot:
         data["snapshot"] = json.loads(row.SnapshotJson)
@@ -89,8 +125,9 @@ def _replace_piezas(cursor, cotizacion_id: int, piezas: list[dict]) -> None:
 def list_cotizaciones(*, estado: str | None, cliente: str | None,
                       limit: int, offset: int) -> list[dict]:
     query = f"""
-        SELECT {_COT_COLS}
-        FROM dbo.App_Finanzas_Pricing_Cotizacion
+        SELECT {_COT_COLS}, ap.*
+        FROM dbo.App_Finanzas_Pricing_Cotizacion c
+        {_ULTIMA_APROBACION}
         WHERE Eliminada = 0
           AND (? IS NULL OR Estado = ?)
           AND (? IS NULL OR Cliente LIKE ?)
@@ -108,8 +145,8 @@ def get_cotizacion(codigo: str) -> dict:
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
-            f"SELECT {_COT_COLS}, SnapshotJson FROM dbo.App_Finanzas_Pricing_Cotizacion "
-            "WHERE Codigo = ? AND Eliminada = 0",
+            f"SELECT {_COT_COLS}, SnapshotJson, ap.* FROM dbo.App_Finanzas_Pricing_Cotizacion c "
+            f"{_ULTIMA_APROBACION} WHERE Codigo = ? AND Eliminada = 0",
             codigo,
         )
         row = cur.fetchone()

@@ -114,5 +114,17 @@ class DecisionIn(BaseModel):
         return self
 
 
+class DecisionAppIn(BaseModel):
+    """Decision desde Pricing Studio con la sesion corporativa (sin token del correo)."""
+    decision: Literal["aprobar", "rechazar"]
+    comentario: str | None = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _rechazo_con_comentario(self):
+        if self.decision == "rechazar" and not (self.comentario or "").strip():
+            raise ValueError("El rechazo requiere un comentario.")
+        return self
+
+
 class TestMailIn(BaseModel):
     to: str = Field(..., min_length=3, max_length=256)

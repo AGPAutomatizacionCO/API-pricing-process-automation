@@ -30,26 +30,34 @@ y `GraphRequestId`.
   (`Correo.Resumen.ZonaHoraria`); el paquete `tzdata` va en `requirements.txt` y el `Dockerfile` falla al construir si
   la zona no carga. No hace falta `WEBSITE_TIME_ZONE` ni `TZ`.
 
-## Enlaces del correo y Defender Safe Links
-Safe Links (y otros escáneres) abren los enlaces del correo automáticamente. Por eso:
-1. Abrir un enlace (**GET**) solo carga `aprobacion.html`. **Ningún GET cambia estado** (no existe ruta GET de decisión).
-2. La decisión es un **POST autenticado** a `/api/pricing/aprobaciones/{id}/decision` que exige:
-   - usuario autenticado (Easy Auth) que sea el **aprobador asignado** a esa solicitud (`AprobadorAsignado`, fijado al
-     solicitar; el rol de la app no da permiso de aprobar);
-   - el **token del enlace**: 256 bits aleatorios, se guarda solo su SHA-256, **de un solo uso** (se borra en la misma
-     sentencia que registra la decisión) y **con expiración** (`Aprobacion.TokenHoras`, 72 h por defecto);
-   - la solicitud en `pendiente`.
-3. El token va en el **fragmento** (`#t=…`), que el navegador no envía a servidores, proxies ni logs.
-4. Cada envío del correo genera un token nuevo e invalida el anterior. `POST …/reenviar` vuelve a mandar el correo
-   (útil si el enlace venció). Los intentos rechazados quedan en `App_Finanzas_Pricing_Auditoria`.
+## Enlace del correo y decisión en la app
+Desde 2026-12-14 el correo de solicitud lleva **un solo botón**, "Revisar y decidir en Pricing Studio", a
+`{App.UrlBase}/?revisar={id_publico}`. Abre Estado de Cotizaciones con la revisión completa de la solicitud
+(datos, piezas, Escenarios Base, Análisis Narrativo, Precio Promedio de Mercado) y la barra para aprobar o rechazar.
+El correo de resultado ("Ver en Pricing Studio") lleva al mismo enlace.
 
-Por qué un token opaco guardado como hash y no un token firmado (HMAC/JWT): da las mismas garantías de no
-falsificación, y además permite un solo uso e invalidación inmediata (reenviar, cancelar) sin manejar otro secreto.
+1. Abrir el enlace (**GET**) solo carga la app. **Ningún GET cambia estado**: Safe Links y otros escáneres pueden
+   abrirlo sin efecto. El enlace no lleva token ni vence: sin sesión y permiso no se puede decidir.
+2. La decisión es un **POST autenticado** (Easy Auth) a `/api/pricing/aprobaciones/{id}/decision-app`. Decide:
+   - el **aprobador asignado** a esa solicitud (`AprobadorAsignado`, fijado al solicitar) que siga activo con
+     "Puede aprobar" en Usuarios y roles; o
+   - un **ADMIN**, con **comentario obligatorio** (queda en la solicitud y en la auditoría con `via: app-admin`).
+   - **Nadie decide su propia solicitud** (ni siendo ADMIN): `APROBACION_PROPIA_DENEGADA` en la auditoría.
+   - El rechazo siempre pide comentario. La solicitud debe estar en `pendiente`.
+3. `GET /api/pricing/aprobaciones/pendientes` devuelve lo que el usuario puede decidir (aviso "Por decidir" de la app).
+4. `GET /api/pricing/cotizaciones` y `/{codigo}` incluyen `aprobacion`: la **última solicitud** de cada cotización
+   (quién la envió, a quién, estado, quién decidió, comentario, precios y huella aprobada). La base es la fuente de
+   verdad: todos los navegadores ven lo mismo.
+5. Los intentos rechazados quedan en `App_Finanzas_Pricing_Auditoria`.
+
+**Correos anteriores (con Aprobar/Rechazar y token).** `aprobacion.html` redirige a `/?revisar={id}`. El POST
+`…/decision` con token sigue existiendo por compatibilidad (aprobador asignado + token vigente de un solo uso; tampoco
+permite aprobar la propia solicitud), pero la app ya no lo usa. Los correos nuevos no generan token.
 
 ## Interruptores en SQL (`dbo.App_Finanzas_Pricing_Config`)
 - `Correo.EnvioHabilitado`: `0` (inicial) = los correos se registran como `descartado` y no se envían. `1` = se envían.
 - `Correo.Resumen.Destinatarios`: correos separados por `;`. (`Aprobacion.Aprobadores` quedó obsoleta: ver `usuarios-roles.md`.)
-- `Aprobacion.TokenHoras`: vigencia del enlace (1 a 720 h).
+- `Aprobacion.TokenHoras`: vigencia del enlace con token de correos anteriores (1 a 720 h). Los correos nuevos no llevan token.
 - `Correo.DominiosPermitidos`: cualquier destinatario fuera de estos dominios se rechaza.
 - `Correo.Remitente` no se usa: el remitente es `MAIL_SENDER`.
 
@@ -91,7 +99,7 @@ El cotizador puede mandar `snapshot.analisis` con lo que se ve en la pestaña An
 | `narrativa`, `vinetas` | Bloques de segmentos `{t, b}` (texto, negrita) | 12 bloques, 60 segmentos y 3000 caracteres por bloque |
 
 `email_templates.analisis_seguro` lo normaliza al solicitar y otra vez al armar el correo; todo el texto se escapa.
-Sin `analisis`, el correo sale como antes. Va después de la tabla de resumen y antes de Aprobar/Rechazar.
+Sin `analisis`, el correo sale como antes. Va después de la tabla de resumen y antes del botón "Revisar y decidir en Pricing Studio".
 
 ## Prueba en Azure
 1. Desplegar la imagen; en el log de arranque debe salir `Correo por Graph habilitado. Remitente: atcol@agpglass.com.`
@@ -99,6 +107,8 @@ Sin `analisis`, el correo sale como antes. Va después de la tabla de resumen y 
 3. `POST /api/internal/test-mail` con un correo `@agpglass.com` → `graph_status: 202` y el correo llega.
 4. Con `Correo.EnvioHabilitado=1`, solicitar una aprobación de prueba, revisar la fila en `App_Finanzas_Pricing_Correo`
    y comprobar que abrir el enlace no cambia el estado de la solicitud.
+5. Con otro usuario (el aprobador), abrir el botón del correo: debe ver la revisión completa y poder decidir;
+   quien envió la solicitud no debe ver los botones de decisión.
 
 ## Seguimiento
 ```sql

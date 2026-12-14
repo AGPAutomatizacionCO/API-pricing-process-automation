@@ -61,9 +61,11 @@ def test_ver_marca_puede_decidir(monkeypatch):
     monkeypatch.setattr(user_repository, "is_active_approver", lambda e, cur=None: True)
     as_role(monkeypatch, "VIEWER", email="MGalindo@agpglass.com")
     monkeypatch.setattr(repo, "get_aprobacion", lambda i: {"id_publico": i, "estado": "pendiente",
+                                                           "solicitante": "ana@agpglass.com",
                                                            "aprobador_asignado": "mgalindo@agpglass.com"})
     assert client.get(f"/api/pricing/aprobaciones/{ID}").json()["data"]["puede_decidir"] is True
-    as_role(monkeypatch, "ADMIN", email="otro@agpglass.com")
+    # Un ANALYST que no es el aprobador asignado no decide (un ADMIN si: ver test_aprobacion_en_app).
+    as_role(monkeypatch, "ANALYST", email="otro@agpglass.com")
     assert client.get(f"/api/pricing/aprobaciones/{ID}").json()["data"]["puede_decidir"] is False
     # Aprobador asignado pero desactivado (o sin PuedeAprobar) en Usuarios y roles: no puede decidir.
     as_role(monkeypatch, "VIEWER", email="mgalindo@agpglass.com")

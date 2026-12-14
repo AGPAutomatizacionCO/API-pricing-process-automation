@@ -108,14 +108,14 @@ def _aprob(nota=None):
 
 
 def test_correo_muestra_la_nota_escapada_y_con_saltos():
-    html = tpl.render_solicitud(_aprob("<b>urgente</b>\nsegunda linea"), "https://app", "T" * 43, 72)
+    html = tpl.render_solicitud(_aprob("<b>urgente</b>\nsegunda linea"), "https://app")
     assert "Nota de quien solicita" in html
     assert "&lt;b&gt;urgente&lt;/b&gt;<br>segunda linea" in html
     assert "<b>urgente</b>" not in html
 
 
 def test_correo_sin_nota_no_cambia():
-    html = tpl.render_solicitud(_aprob(None), "https://app", "T" * 43, 72)
+    html = tpl.render_solicitud(_aprob(None), "https://app")
     assert "Nota de quien solicita" not in html
 
 

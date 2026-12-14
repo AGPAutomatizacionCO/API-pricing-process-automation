@@ -374,32 +374,118 @@ def es_aprobador_asignado(email: str | None, aprobador_asignado: str | None) -> 
     return bool(email) and email.strip().lower() in normalize_addresses(aprobador_asignado)
 
 
-def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, token: str | None, *,
-                       user: dict, ip: str | None) -> dict:
+def es_solicitante(email: str | None, solicitante: str | None) -> bool:
+    return bool(email) and email.strip().lower() == (solicitante or "").strip().lower()
+
+
+def permiso_decidir(user: dict, aprobacion: dict, *, aprobador_activo: bool) -> str | None:
+    """Como decide el usuario en la app: 'aprobador', 'admin' o None si no puede.
+
+    - Nadie decide su propia solicitud (ni siendo ADMIN ni aprobador).
+    - El aprobador asignado decide si sigue activo con "Puede aprobar" en Usuarios y roles.
+    - Un ADMIN puede decidir cualquier solicitud ajena; su comentario es obligatorio (queda en la auditoria).
+    """
+    if aprobacion.get("estado") != "pendiente":
+        return None
+    email = user.get("email")
+    if es_solicitante(email, aprobacion.get("solicitante")):
+        return None
+    if es_aprobador_asignado(email, aprobacion.get("aprobador_asignado")) and aprobador_activo:
+        return "aprobador"
+    if user.get("role") == "ADMIN":
+        return "admin"
+    return None
+
+
+def _validar_decision(decision: str, comentario: str | None) -> str | None:
     if decision not in ("aprobar", "rechazar"):
         raise Conflict("Decision invalida.")
     comentario = (comentario or "").strip() or None
     if decision == "rechazar" and not comentario:
         raise Conflict("El rechazo requiere un comentario.")
+    return comentario
 
+
+def _denegar(cur, conn, row, *, user: dict, ip: str | None, evento: str, mensaje: str) -> None:
+    _write_audit(cur, user=user, evento=evento, entidad="Cotizacion", entidad_id=row.Codigo,
+                 resultado="DENIED", ip=ip, detalle={"id_aprobacion": row.IdAprobacion})
+    conn.commit()
+    raise Forbidden(mensaje)
+
+
+def _registrar_decision(cur, row, *, nuevo: str, comentario: str | None, user: dict, ip: str | None,
+                        cfg: dict[str, str], token_hash: bytes | None, via: str) -> None:
+    """Registra la decision, mueve la cotizacion y encola el correo de resultado (misma transaccion)."""
+    if token_hash is not None:
+        # Un solo uso: el hash se borra en la misma sentencia que registra la decision.
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Aprobacion
+               SET Estado = ?, DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), Comentario = ?,
+                   TokenHash = NULL, TokenUsadoEnUtc = SYSUTCDATETIME()
+             WHERE IdAprobacion = ? AND Estado = 'pendiente' AND TokenHash = ?
+            """,
+            nuevo, user["email"], comentario, row.IdAprobacion, token_hash,
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Aprobacion
+               SET Estado = ?, DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), Comentario = ?, TokenHash = NULL
+             WHERE IdAprobacion = ? AND Estado = 'pendiente'
+            """,
+            nuevo, user["email"], comentario, row.IdAprobacion,
+        )
+    if cur.rowcount == 0:
+        raise Conflict("La solicitud cambio mientras se decidia. Recarga y reintenta.")
+    if nuevo == "aprobada":
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Cotizacion
+               SET Estado = 'aprobada', PrecioMinAprobado = ?, PrecioTarget = ?,
+                   ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
+             WHERE IdCotizacion = ?
+            """,
+            row.PrecioMin, row.PrecioTarget, user["email"], row.IdCotizacion,
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Cotizacion
+               SET Estado = 'abierta', ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
+             WHERE IdCotizacion = ?
+            """,
+            user["email"], row.IdCotizacion,
+        )
+    solicitante = (row.Solicitante or "").lower()
+    if solicitante and not disallowed_recipients([solicitante], allowed_domains(cfg)):
+        verbo = "aprobada" if nuevo == "aprobada" else "rechazada"
+        _enqueue_mail(cur, tipo="resultado_aprobacion", id_aprobacion=row.IdAprobacion, para=[solicitante],
+                      asunto=f"Cotizacion {verbo}: {row.Codigo} - {row.Cliente or 'sin cliente'}")
+    _write_audit(cur, user=user, evento="APROBACION_" + nuevo.upper(), entidad="Cotizacion",
+                 entidad_id=row.Codigo, ip=ip, detalle={"id_aprobacion": row.IdAprobacion, "via": via})
+
+
+def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, token: str | None, *,
+                       user: dict, ip: str | None) -> dict:
+    """Decision con el enlace de un correo anterior (token de un solo uso). Se mantiene por compatibilidad:
+    los correos nuevos llevan a Pricing Studio, donde se decide con decidir_en_app."""
+    comentario = _validar_decision(decision, comentario)
     with get_connection() as conn:
         cur = conn.cursor()
         cfg = _read_config(cur)
         row = _lock_aprobacion(cur, id_publico, from_link=True)
+        if es_solicitante(user.get("email"), row.Solicitante):
+            _denegar(cur, conn, row, user=user, ip=ip, evento="APROBACION_PROPIA_DENEGADA",
+                     mensaje="No puedes aprobar ni rechazar tu propia solicitud.")
         # El permiso es el aprobador ASIGNADO a esta solicitud (fijado al solicitar), no el rol de la app.
         if not es_aprobador_asignado(user.get("email"), row.AprobadorAsignado):
-            _write_audit(cur, user=user, evento="APROBACION_NO_AUTORIZADA", entidad="Cotizacion",
-                         entidad_id=row.Codigo, resultado="DENIED", ip=ip,
-                         detalle={"id_aprobacion": row.IdAprobacion})
-            conn.commit()
-            raise Forbidden("Solo el aprobador asignado a esta solicitud puede aprobar o rechazar.")
+            _denegar(cur, conn, row, user=user, ip=ip, evento="APROBACION_NO_AUTORIZADA",
+                     mensaje="Solo el aprobador asignado a esta solicitud puede aprobar o rechazar.")
         if not user_repository.is_active_approver(user.get("email"), cur):
-            _write_audit(cur, user=user, evento="APROBACION_APROBADOR_INACTIVO", entidad="Cotizacion",
-                         entidad_id=row.Codigo, resultado="DENIED", ip=ip,
-                         detalle={"id_aprobacion": row.IdAprobacion})
-            conn.commit()
-            raise Forbidden("Tu usuario ya no esta activo como aprobador (Usuarios y roles). "
-                            "Cancela la solicitud y enviala de nuevo para asignar otro aprobador.")
+            _denegar(cur, conn, row, user=user, ip=ip, evento="APROBACION_APROBADOR_INACTIVO",
+                     mensaje="Tu usuario ya no esta activo como aprobador (Usuarios y roles). "
+                             "Cancela la solicitud y enviala de nuevo para asignar otro aprobador.")
         try:
             validar_token(token, row.TokenHash, bool(row.TokenVigente), bool(row.TokenUsado))
         except (Forbidden, Gone) as exc:
@@ -409,47 +495,57 @@ def decidir_aprobacion(id_publico: str, decision: str, comentario: str | None, t
             conn.commit()
             raise
         nuevo = "aprobada" if decision == "aprobar" else "rechazada"
-
-        # Un solo uso: el hash se borra en la misma sentencia que registra la decision.
-        cur.execute(
-            """
-            UPDATE dbo.App_Finanzas_Pricing_Aprobacion
-               SET Estado = ?, DecididoPor = ?, DecididoEnUtc = SYSUTCDATETIME(), Comentario = ?,
-                   TokenHash = NULL, TokenUsadoEnUtc = SYSUTCDATETIME()
-             WHERE IdAprobacion = ? AND Estado = 'pendiente' AND TokenHash = ?
-            """,
-            nuevo, user["email"], comentario, row.IdAprobacion, bytes(row.TokenHash),
-        )
-        if cur.rowcount == 0:
-            raise Conflict("La solicitud cambio mientras se decidia. Recarga y reintenta.")
-        if nuevo == "aprobada":
-            cur.execute(
-                """
-                UPDATE dbo.App_Finanzas_Pricing_Cotizacion
-                   SET Estado = 'aprobada', PrecioMinAprobado = ?, PrecioTarget = ?,
-                       ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
-                 WHERE IdCotizacion = ?
-                """,
-                row.PrecioMin, row.PrecioTarget, user["email"], row.IdCotizacion,
-            )
-        else:
-            cur.execute(
-                """
-                UPDATE dbo.App_Finanzas_Pricing_Cotizacion
-                   SET Estado = 'abierta', ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
-                 WHERE IdCotizacion = ?
-                """,
-                user["email"], row.IdCotizacion,
-            )
-        solicitante = (row.Solicitante or "").lower()
-        if solicitante and not disallowed_recipients([solicitante], allowed_domains(cfg)):
-            verbo = "aprobada" if nuevo == "aprobada" else "rechazada"
-            _enqueue_mail(cur, tipo="resultado_aprobacion", id_aprobacion=row.IdAprobacion, para=[solicitante],
-                          asunto=f"Cotizacion {verbo}: {row.Codigo} - {row.Cliente or 'sin cliente'}")
-        _write_audit(cur, user=user, evento="APROBACION_" + nuevo.upper(), entidad="Cotizacion",
-                     entidad_id=row.Codigo, ip=ip, detalle={"id_aprobacion": row.IdAprobacion})
+        _registrar_decision(cur, row, nuevo=nuevo, comentario=comentario, user=user, ip=ip, cfg=cfg,
+                            token_hash=bytes(row.TokenHash), via="enlace")
         conn.commit()
     return get_aprobacion(id_publico)
+
+
+def decidir_en_app(id_publico: str, decision: str, comentario: str | None, *,
+                   user: dict, ip: str | None) -> dict:
+    """Decision desde Pricing Studio con la sesion corporativa (sin token): aprobador asignado o ADMIN."""
+    comentario = _validar_decision(decision, comentario)
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cfg = _read_config(cur)
+        row = _lock_aprobacion(cur, id_publico)
+        como = permiso_decidir(
+            user,
+            {"estado": row.Estado, "solicitante": row.Solicitante, "aprobador_asignado": row.AprobadorAsignado},
+            aprobador_activo=user_repository.is_active_approver(user.get("email"), cur),
+        )
+        if como is None:
+            if es_solicitante(user.get("email"), row.Solicitante):
+                _denegar(cur, conn, row, user=user, ip=ip, evento="APROBACION_PROPIA_DENEGADA",
+                         mensaje="No puedes aprobar ni rechazar tu propia solicitud.")
+            _denegar(cur, conn, row, user=user, ip=ip, evento="APROBACION_NO_AUTORIZADA",
+                     mensaje="Solo el aprobador asignado (activo en Usuarios y roles) o un administrador "
+                             "puede aprobar o rechazar esta solicitud.")
+        if como == "admin" and not comentario:
+            raise Conflict("Como administrador, escribe un comentario con el motivo de la decision.")
+        nuevo = "aprobada" if decision == "aprobar" else "rechazada"
+        _registrar_decision(cur, row, nuevo=nuevo, comentario=comentario, user=user, ip=ip, cfg=cfg,
+                            token_hash=None, via="app-admin" if como == "admin" else "app")
+        conn.commit()
+    return get_aprobacion(id_publico)
+
+
+def list_pendientes_para(user: dict) -> list[dict]:
+    """Solicitudes pendientes que este usuario puede decidir (aviso "Por decidir" de Estado de Cotizaciones)."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        activo = user_repository.is_active_approver(user.get("email"), cur)
+        cur.execute(_APROB_SELECT + """
+            WHERE a.Estado = 'pendiente' AND c.Eliminada = 0 ORDER BY a.SolicitadoEnUtc
+        """)
+        rows = [_aprob_row(r, with_snapshot=False) for r in cur.fetchall()]
+    out = []
+    for a in rows:
+        como = permiso_decidir(user, a, aprobador_activo=activo)
+        if como:
+            a["como"] = como
+            out.append(a)
+    return out
 
 
 def cancelar_aprobacion(id_publico: str, *, user: dict, ip: str | None) -> dict:

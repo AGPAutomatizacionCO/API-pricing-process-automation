@@ -66,7 +66,6 @@ def outbox(monkeypatch):
     marks, sent = [], []
     monkeypatch.setattr(repo, "mark_mail", lambda i, estado, **k: marks.append((i, estado, k)))
     monkeypatch.setattr(repo, "get_aprobacion_by_id", lambda i: APROB)
-    monkeypatch.setattr(repo, "emitir_token", lambda i, horas: "TOKEN_abc123_xyz-456_def789")
     monkeypatch.setattr(ms, "is_configured", lambda: True)
 
     def fake_send(to, subject, html, cc=None):
@@ -84,9 +83,11 @@ def test_outbox_envia_y_marca(monkeypatch, outbox):
     to, subject, html, cc = sent[0]
     assert to == ["mgalindo@agpglass.com"] and cc == ["ana@agpglass.com"]
     assert "<script>" not in html and "&lt;script&gt;" in html
-    assert ("aprobacion.html?id=11111111-2222-3333-4444-555555555555&amp;accion=aprobar"
-            "#t=TOKEN_abc123_xyz-456_def789") in html
-    assert "vence en 72 horas" in html
+    # Un solo boton a la app, sin token ni vencimiento: la decision se toma alli con la sesion corporativa.
+    assert "/?revisar=11111111-2222-3333-4444-555555555555" in html
+    assert "Revisar y decidir en Pricing Studio" in html
+    assert "#t=" not in html and "aprobacion.html" not in html and "vence" not in html
+    assert ">Aprobar<" not in html and ">Rechazar<" not in html
     assert marks == [(1, "enviado", {"request_id": "rid-9"})]
 
 
@@ -129,7 +130,7 @@ def test_render_resumen_escapa_y_lista():
 
 def test_outbox_descarta_solicitud_ya_decidida(monkeypatch, outbox):
     marks, sent = outbox
-    monkeypatch.setattr(repo, "emitir_token", lambda i, horas: None)
+    monkeypatch.setattr(repo, "get_aprobacion_by_id", lambda i: {**APROB, "estado": "aprobada"})
     monkeypatch.setattr(repo, "claim_pending_mails", lambda limit: [_mail()])
     mw.process_outbox(CFG)
     assert sent == [] and marks[0][1] == "descartado"
