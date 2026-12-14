@@ -73,12 +73,10 @@ def _render(mail: dict, cfg: dict[str, str]) -> str:
     base_url = cfg.get("App.UrlBase") or ""
     if mail["tipo"] == "solicitud_aprobacion":
         aprobacion = repo.get_aprobacion_by_id(mail["id_aprobacion"])
-        horas = repo.token_horas(cfg)
-        # Token nuevo en cada envio: invalida cualquier enlace anterior de esta solicitud.
-        token = repo.emitir_token(mail["id_aprobacion"], horas)
-        if token is None:
+        # El correo lleva a la app (sin token): si ya se decidio o cancelo, no se envia.
+        if aprobacion.get("estado") != "pendiente":
             raise SolicitudNoPendiente()
-        return tpl.render_solicitud(aprobacion, base_url, token, horas)
+        return tpl.render_solicitud(aprobacion, base_url)
     if mail["tipo"] == "resultado_aprobacion":
         return tpl.render_resultado(repo.get_aprobacion_by_id(mail["id_aprobacion"]), base_url)
     if mail["tipo"] == "resumen_diario":

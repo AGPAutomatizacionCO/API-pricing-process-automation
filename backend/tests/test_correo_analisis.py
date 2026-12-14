@@ -52,11 +52,11 @@ def test_descarta_basura_y_limita_tamanos():
 
 
 def test_correo_muestra_las_tres_secciones_en_orden():
-    html = tpl.render_solicitud(_aprob(_analisis()), "https://app", "T" * 43, 72)
+    html = tpl.render_solicitud(_aprob(_analisis()), "https://app")
     i_esc = html.index("Escenarios base")
     i_nar = html.index("lisis narrativo")
     i_mer = html.index("Precio promedio de mercado")
-    i_btn = html.index(">Aprobar<")
+    i_btn = html.index(">Revisar y decidir en Pricing Studio<")
     assert i_esc < i_nar < i_mer < i_btn                         # el aprobador lee todo antes de los botones
     assert "<strong>CLIENTE</strong>" in html and "<strong>$5,226</strong>" in html
     assert "$2,072.00" in html and "Precio Mercado (GM Eq P = $259.00)" in html
@@ -67,13 +67,13 @@ def test_correo_escapa_el_texto_del_analisis():
     an = _analisis(narrativa=[[{"t": "<img src=x onerror=alert(1)>", "b": True}]],
                    escenarios=[{"tono": "original", "celdas": ["<b>x</b>"] + FILA[1:]}],
                    escenarios_nota="<i>nota</i>")
-    html = tpl.render_solicitud(_aprob(an), "https://app", "T" * 43, 72)
+    html = tpl.render_solicitud(_aprob(an), "https://app")
     assert "<img" not in html and "&lt;img src=x onerror=alert(1)&gt;" in html
     assert "<b>x</b>" not in html and "<i>nota</i>" not in html
 
 
 def test_correo_sin_analisis_no_cambia():
-    html = tpl.render_solicitud(_aprob(None), "https://app", "T" * 43, 72)
+    html = tpl.render_solicitud(_aprob(None), "https://app")
     assert "Escenarios base" not in html and "Precio promedio de mercado" not in html
 
 

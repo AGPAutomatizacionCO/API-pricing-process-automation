@@ -60,6 +60,12 @@ def aprobacion_url(base_url: str, id_publico: str, accion: str | None = None, to
     return url
 
 
+def revisar_url(base_url: str, id_publico: str) -> str:
+    """Enlace de los correos: abre Pricing Studio (con la sesion corporativa) en Estado de Cotizaciones con la
+    revision completa de la solicitud. No lleva token ni vence: la decision exige sesion y permiso en la app."""
+    return f"{(base_url or '').rstrip('/')}/?revisar={quote(str(id_publico), safe='')}"
+
+
 def _shell(titulo: str, cuerpo: str) -> str:
     return (
         "<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1f2a30\">"
@@ -253,18 +259,18 @@ def _analisis_html(raw: Any) -> str:
     return html
 
 
-def render_solicitud(a: dict, base_url: str, token: str, horas: int) -> str:
+def render_solicitud(a: dict, base_url: str) -> str:
     cuerpo = (
-        "<p>Hay una cotizacion pendiente de tu aprobacion:</p>"
+        "<p>Hay una cotizacion pendiente de tu aprobacion. Revisa el resumen y, cuando estes listo, "
+        "decide en Pricing Studio:</p>"
         + _nota_html(a.get("nota"))
         + _kv_table(_resumen_cotizacion(a))
         + _analisis_html(a.get("analisis"))
-        + "<p style=\"margin:20px 0\">"
-        + _button(aprobacion_url(base_url, a["id_publico"], "aprobar", token), "Aprobar", "#1b7f5c")
-        + _button(aprobacion_url(base_url, a["id_publico"], "rechazar", token), "Rechazar", "#b3261e")
-        + "</p><p style=\"font-size:12px;color:#6b7780\">Los botones abren Pricing Studio con tu sesion "
-        "corporativa; la decision solo se registra cuando la confirmas alli (el rechazo pide un comentario). "
-        f"El enlace es personal, sirve una sola vez y vence en {_e(horas)} horas.</p>"
+        + "<p style=\"margin:22px 0 10px\">"
+        + _button(revisar_url(base_url, a["id_publico"]), "Revisar y decidir en Pricing Studio", "#0f6b74")
+        + "</p><p style=\"font-size:12px;color:#6b7780\">Abre Pricing Studio con tu sesion corporativa, en "
+        "Estado de Cotizaciones, con esta cotizacion abierta. Alli puedes aprobarla o rechazarla (el rechazo "
+        "pide un comentario). Solo el aprobador asignado o un administrador puede decidir.</p>"
     )
     return _shell("Aprobacion de cotizacion requerida", cuerpo)
 
@@ -287,7 +293,7 @@ def render_resultado(a: dict, base_url: str) -> str:
         "<p>Ya puedes descargar los precios para el cliente desde Pricing Studio.</p>" if aprobada else
         "<p>La cotizacion volvio a estado <strong>Abierta</strong>. Ajustala y enviala de nuevo a aprobacion.</p>"
     )
-    cuerpo = _kv_table(rows) + siguiente + _button(aprobacion_url(base_url, a["id_publico"]), "Ver en Pricing Studio", "#0f6b74")
+    cuerpo = _kv_table(rows) + siguiente + _button(revisar_url(base_url, a["id_publico"]), "Ver en Pricing Studio", "#0f6b74")
     return _shell(f"Cotizacion {estado.lower()}", cuerpo)
 
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from app.api.dependencies import get_current_user, require_admin, require_analyst, require_viewer
 from app.core.config import get_settings
-from app.api.schemas import DecisionIn, SolicitudAprobacionIn, TestMailIn
+from app.api.schemas import DecisionAppIn, DecisionIn, SolicitudAprobacionIn, TestMailIn
 from app.services import approval_repository as repo
 from app.services import email_templates, mail_service, user_repository
 from app.services.pricing_repository import Conflict, NotFound
@@ -71,21 +71,45 @@ def historial(codigo: str, user: dict = Depends(_viewer)):
     return {"status": "ok", "count": len(data), "data": data}
 
 
+@router.get("/pricing/aprobaciones/pendientes")
+def pendientes(user: dict = Depends(_viewer)):
+    """Solicitudes que el usuario puede decidir: las asignadas a el (aprobador activo) y, si es ADMIN, todas
+    las ajenas. Nunca las propias."""
+    data = _run(repo.list_pendientes_para, user)
+    return {"status": "ok", "count": len(data), "data": data}
+
+
+def _con_permiso(data: dict, user: dict) -> dict:
+    como = None
+    if data.get("estado") == "pendiente":
+        como = repo.permiso_decidir(user, data,
+                                    aprobador_activo=user_repository.is_active_approver(user.get("email")))
+    data["puede_decidir"] = como is not None
+    data["decide_como"] = como
+    data["comentario_obligatorio"] = como == "admin"
+    data["es_solicitante"] = repo.es_solicitante(user.get("email"), data.get("solicitante"))
+    return data
+
+
 @router.get("/pricing/aprobaciones/{id_publico}")
 def ver(id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
     data = _run(repo.get_aprobacion, id_publico)
-    data["puede_decidir"] = (
-        data["estado"] == "pendiente"
-        and repo.es_aprobador_asignado(user.get("email"), data.get("aprobador_asignado"))
-        and user_repository.is_active_approver(user.get("email"))
-    )
-    return {"status": "ok", "data": data}
+    return {"status": "ok", "data": _con_permiso(data, user)}
+
+
+@router.post("/pricing/aprobaciones/{id_publico}/decision-app")
+def decidir_en_app(body: DecisionAppIn, request: Request, id_publico: str = ID_PUBLICO,
+                   user: dict = Depends(_viewer)):
+    # Solo POST cambia estado. Decide el aprobador asignado (activo en Usuarios y roles) o un ADMIN, este con
+    # comentario obligatorio. Nadie decide su propia solicitud. Todo queda en la auditoria con "via".
+    data = _run(repo.decidir_en_app, id_publico, body.decision, body.comentario, user=user, ip=_ip(request))
+    return {"status": "ok", "data": _con_permiso(data, user)}
 
 
 @router.post("/pricing/aprobaciones/{id_publico}/decision")
 def decidir(body: DecisionIn, request: Request, id_publico: str = ID_PUBLICO, user: dict = Depends(_viewer)):
-    # Solo POST cambia estado (los GET de Safe Links no). Exige: usuario autenticado = aprobador asignado
-    # a la solicitud + token del correo vigente y sin usar. El rol de la app no da permiso de aprobar.
+    # Enlace con token de correos anteriores (compatibilidad). Exige: usuario autenticado = aprobador asignado
+    # + token del correo vigente y sin usar. Los correos nuevos llevan a la app y usan /decision-app.
     data = _run(repo.decidir_aprobacion, id_publico, body.decision, body.comentario, body.token,
                 user=user, ip=_ip(request))
     return {"status": "ok", "data": data}
