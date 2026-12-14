@@ -114,11 +114,151 @@ def _nota_html(nota: Any) -> str:
     )
 
 
+# ── Analisis de la pestaña Analisis (narrativa + tabla "Precio Promedio de Mercado") ──
+# Lo captura el cotizador al enviar a aprobacion y viaja en el SnapshotJson de la solicitud bajo ANALISIS_KEY.
+# Se guarda ya normalizado (analisis_seguro) y se vuelve a normalizar al renderizar: nunca se confia en su
+# forma, todo texto pasa por _e() y solo hay negrita donde el segmento la marca. Las columnas son fijas aqui.
+ANALISIS_KEY = "analisis"
+MERCADO_COLUMNAS = ["Referencia", "Fórmula", "Precio pieza", "Precio m²", "Costo MP kit", "vs MP",
+                    "Costo transf.", "Margen", "GM Eq P", "Área", "Qtde"]
+_TONOS = {  # mismos colores de las tablas en Pricing Studio
+    "original": ("#F0F4FF", "#1A2A5A"),
+    "margen40": ("#FFF8F0", "#7A4A00"),
+    "tresMP": ("#F0F8F0", "#1A5A2A"),
+    "mercado": ("#EBF7F9", "#0F6B74"),
+    "clienteM2": ("#F5EEF8", "#5A0080"),
+    "clienteMgn": ("#F0F8FF", "#004080"),
+    "minimo": ("#FEF6E8", "#8A5A00"),
+    "target": ("#EAF7EE", "#1A6A30"),
+}
+_MAX_BLOQUES = 12
+_MAX_SEGMENTOS = 60
+_MAX_TEXTO_BLOQUE = 3000
+_MAX_FILAS = 10
+_MAX_CELDA = 160
+
+
+def _segmentos(raw: Any) -> list[dict]:
+    """Lista de {"t": texto, "b": negrita} recortada a _MAX_TEXTO_BLOQUE caracteres en total."""
+    out: list[dict] = []
+    total = 0
+    if not isinstance(raw, list):
+        return out
+    for seg in raw[:_MAX_SEGMENTOS]:
+        if not isinstance(seg, dict) or not isinstance(seg.get("t"), str):
+            continue
+        texto = " ".join(seg["t"].split())
+        if seg["t"][:1].isspace():
+            texto = " " + texto
+        if seg["t"][-1:].isspace() and texto.strip():
+            texto += " "
+        texto = texto[: max(_MAX_TEXTO_BLOQUE - total, 0)]
+        if not texto:
+            continue
+        total += len(texto)
+        out.append({"t": texto, "b": seg.get("b") is True})
+    return out if any(s["t"].strip() for s in out) else []
+
+
+def _bloques(raw: Any) -> list[list[dict]]:
+    if not isinstance(raw, list):
+        return []
+    return [b for b in (_segmentos(x) for x in raw[:_MAX_BLOQUES]) if b]
+
+
+def _filas(raw: Any) -> list[dict]:
+    filas = []
+    for fila in (raw if isinstance(raw, list) else [])[:_MAX_FILAS]:
+        if not isinstance(fila, dict) or not isinstance(fila.get("celdas"), list):
+            continue
+        celdas = [" ".join(str(c).split())[:_MAX_CELDA] if isinstance(c, (str, int, float)) else ""
+                  for c in fila["celdas"][: len(MERCADO_COLUMNAS)]]
+        celdas += [""] * (len(MERCADO_COLUMNAS) - len(celdas))
+        if not celdas[0]:
+            continue
+        tono = fila.get("tono") if fila.get("tono") in _TONOS else ""
+        filas.append({"tono": tono, "celdas": celdas})
+    return filas
+
+
+def analisis_seguro(raw: Any) -> dict | None:
+    """Normaliza el analisis enviado por el cotizador. None si no trae nada utilizable."""
+    if not isinstance(raw, dict):
+        return None
+    narrativa = _bloques(raw.get("narrativa"))
+    vinetas = _bloques(raw.get("vinetas"))
+    escenarios = _filas(raw.get("escenarios"))
+    nota = raw.get("escenarios_nota")
+    escenarios_nota = " ".join(nota.split())[:300] if isinstance(nota, str) else ""
+    mercado = _filas(raw.get("mercado"))
+    if not (narrativa or vinetas or escenarios or mercado):
+        return None
+    return {"escenarios": escenarios, "escenarios_nota": escenarios_nota if escenarios else "",
+            "narrativa": narrativa, "vinetas": vinetas, "mercado": mercado}
+
+
+def _segmentos_html(segs: list[dict]) -> str:
+    return "".join(f"<strong>{escape(s['t'], quote=True)}</strong>" if s["b"] else escape(s["t"], quote=True)
+                   for s in segs)
+
+
+_H3 = "font-size:15px;margin:22px 0 8px;color:#1E2A38"
+
+
+def _tabla_html(titulo: str, primera: str, nota: str, filas: list[dict]) -> str:
+    """Tabla de escenarios (mismas 11 columnas que en Pricing Studio), con estilos en linea para Outlook."""
+    th = ("padding:7px 9px;background:#1E2A38;color:#ffffff;font-size:11px;font-weight:700;"
+          "text-transform:uppercase;letter-spacing:.3px;border:1px solid #1E2A38;white-space:nowrap")
+    head = "".join(
+        f"<th style=\"{th};text-align:{'left' if i < 2 else 'right'}\">{_e(c)}</th>"
+        for i, c in enumerate([primera] + MERCADO_COLUMNAS[1:])
+    )
+    rows = ""
+    for fila in filas:
+        bg, color = _TONOS.get(fila["tono"], ("#FFFFFF", "#1F2A30"))
+        celdas = []
+        for i, c in enumerate(fila["celdas"]):
+            base = f"padding:8px 9px;border:1px solid #DDE1E3;white-space:nowrap;text-align:{'left' if i < 2 else 'right'}"
+            if i == 0:
+                estilo = f"{base};white-space:normal;min-width:170px;font-weight:700;color:{color};background:{bg}"
+            elif i == 2:
+                estilo = f"{base};font-weight:700;color:{color};background:{bg}"
+            elif i == 7:
+                estilo = f"{base};font-weight:700;color:#FFFFFF;background:#1E2A38"
+            else:
+                estilo = f"{base};background:{bg}"
+            celdas.append(f"<td style=\"{estilo}\">{_e(c)}</td>")
+        rows += "<tr>" + "".join(celdas) + "</tr>"
+    sub = f"<div style=\"font-size:12px;color:#6B7780;margin:-4px 0 8px\">{_e(nota)}</div>" if nota else ""
+    return (f"<h3 style=\"{_H3}\">{titulo}</h3>{sub}"
+            f"<table style=\"{_STYLE_TABLE};font-size:12px\"><tr>{head}</tr>{rows}</table>")
+
+
+def _analisis_html(raw: Any) -> str:
+    an = analisis_seguro(raw)
+    if not an:
+        return ""
+    h3 = _H3
+    html = ""
+    if an["escenarios"]:
+        html += _tabla_html("Escenarios base", "Estado", an["escenarios_nota"], an["escenarios"])
+    if an["narrativa"] or an["vinetas"]:
+        html += f"<h3 style=\"{h3}\">An&aacute;lisis narrativo &mdash; precio, comparativo y proyecci&oacute;n</h3>"
+        html += "".join(f"<p style=\"margin:0 0 10px;line-height:1.55\">{_segmentos_html(p)}</p>" for p in an["narrativa"])
+        if an["vinetas"]:
+            html += ("<ul style=\"margin:0 0 6px;padding-left:20px;line-height:1.7\">"
+                     + "".join(f"<li>{_segmentos_html(v)}</li>" for v in an["vinetas"]) + "</ul>")
+    if an["mercado"]:
+        html += _tabla_html("Precio promedio de mercado &mdash; esta f&oacute;rmula", "Referencia", "", an["mercado"])
+    return html
+
+
 def render_solicitud(a: dict, base_url: str, token: str, horas: int) -> str:
     cuerpo = (
         "<p>Hay una cotizacion pendiente de tu aprobacion:</p>"
         + _nota_html(a.get("nota"))
         + _kv_table(_resumen_cotizacion(a))
+        + _analisis_html(a.get("analisis"))
         + "<p style=\"margin:20px 0\">"
         + _button(aprobacion_url(base_url, a["id_publico"], "aprobar", token), "Aprobar", "#1b7f5c")
         + _button(aprobacion_url(base_url, a["id_publico"], "rechazar", token), "Rechazar", "#b3261e")
