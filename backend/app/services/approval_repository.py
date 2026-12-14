@@ -18,7 +18,7 @@ import pyodbc
 
 from app.core.config import get_settings
 from app.core.db import get_connection
-from app.services import user_repository
+from app.services import email_templates, user_repository
 from app.services.mail_service import disallowed_recipients, normalize_addresses
 from app.services.pricing_repository import Conflict, NotFound, _write_audit
 
@@ -197,13 +197,22 @@ def _iso(v):
     return v.isoformat() if v is not None else None
 
 
-def _nota(snapshot_json: str | None) -> str | None:
+def _snap(snapshot_json: str | None) -> dict:
     try:
         snap = json.loads(snapshot_json) if snapshot_json else None
     except ValueError:
-        return None
-    nota = snap.get(NOTA_KEY) if isinstance(snap, dict) else None
+        return {}
+    return snap if isinstance(snap, dict) else {}
+
+
+def _nota(snapshot_json: str | None) -> str | None:
+    nota = _snap(snapshot_json).get(NOTA_KEY)
     return nota if isinstance(nota, str) and nota.strip() else None
+
+
+def _analisis(snapshot_json: str | None) -> dict | None:
+    """Analisis narrativo + tabla de mercado capturados por el cotizador (normalizado, ver email_templates)."""
+    return email_templates.analisis_seguro(_snap(snapshot_json).get(email_templates.ANALISIS_KEY))
 
 
 def _aprob_row(row, with_snapshot: bool = True) -> dict[str, Any]:
@@ -238,6 +247,7 @@ def _aprob_row(row, with_snapshot: bool = True) -> dict[str, Any]:
         },
     }
     data["nota"] = _nota(row.SnapshotJson)
+    data["analisis"] = _analisis(row.SnapshotJson)
     if with_snapshot:
         data["snapshot"] = json.loads(row.SnapshotJson)
     return data
@@ -283,6 +293,9 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
         para, cc = resolver_destinatarios(payload, user_repository.list_approvers(cur), solicitante, domains)
         snapshot = dict(payload["snapshot"])
         snapshot.pop(NOTA_KEY, None)
+        analisis = email_templates.analisis_seguro(snapshot.pop(email_templates.ANALISIS_KEY, None))
+        if analisis:
+            snapshot[email_templates.ANALISIS_KEY] = analisis
         nota = (payload.get("nota") or "").strip()
         if nota:
             snapshot[NOTA_KEY] = nota[:2000]

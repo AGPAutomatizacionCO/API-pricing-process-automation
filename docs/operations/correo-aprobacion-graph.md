@@ -80,6 +80,19 @@ falsificación, y además permite un solo uso e invalidación inmediata (reenvia
 Errores de destinatarios: 409 con el mensaje para el usuario. "Reenviar" usa los mismos Para, CC y asunto.
 La auditoría `APROBACION_SOLICITADA` registra `para`, `cc` y `asunto`.
 
+### Análisis en el correo (Escenarios Base, narrativa, Precio Promedio de Mercado)
+
+El cotizador puede mandar `snapshot.analisis` con lo que se ve en la pestaña Análisis al enviar:
+
+| Clave | Forma | Límite |
+|---|---|---|
+| `escenarios`, `mercado` | Filas `{tono, celdas}`: 11 celdas de texto (columnas fijas en la API) y un `tono` de la lista blanca de colores | 10 filas, 160 caracteres por celda |
+| `escenarios_nota` | Texto (mercado y GM Eq P) | 300 caracteres |
+| `narrativa`, `vinetas` | Bloques de segmentos `{t, b}` (texto, negrita) | 12 bloques, 60 segmentos y 3000 caracteres por bloque |
+
+`email_templates.analisis_seguro` lo normaliza al solicitar y otra vez al armar el correo; todo el texto se escapa.
+Sin `analisis`, el correo sale como antes. Va después de la tabla de resumen y antes de Aprobar/Rechazar.
+
 ## Prueba en Azure
 1. Desplegar la imagen; en el log de arranque debe salir `Correo por Graph habilitado. Remitente: atcol@agpglass.com.`
 2. `GET /api/internal/mail-status` → `configurado: true`, `proceso_activo: true`.
