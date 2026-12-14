@@ -103,9 +103,21 @@ def _resumen_cotizacion(a: dict) -> list[tuple[str, str]]:
     ]
 
 
+def _nota_html(nota: Any) -> str:
+    """Nota escrita por quien solicita (texto libre, escapado; respeta saltos de linea)."""
+    if not isinstance(nota, str) or not nota.strip():
+        return ""
+    texto = "<br>".join(escape(line, quote=True) for line in nota.strip().splitlines())
+    return (
+        "<div style=\"margin:0 0 12px;padding:10px 12px;background:#fff6e5;border-radius:4px\">"
+        f"<strong>Nota de quien solicita:</strong><br>{texto}</div>"
+    )
+
+
 def render_solicitud(a: dict, base_url: str, token: str, horas: int) -> str:
     cuerpo = (
         "<p>Hay una cotizacion pendiente de tu aprobacion:</p>"
+        + _nota_html(a.get("nota"))
         + _kv_table(_resumen_cotizacion(a))
         + "<p style=\"margin:20px 0\">"
         + _button(aprobacion_url(base_url, a["id_publico"], "aprobar", token), "Aprobar", "#1b7f5c")

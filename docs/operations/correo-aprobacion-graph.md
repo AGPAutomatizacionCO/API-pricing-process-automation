@@ -56,6 +56,7 @@ falsificación, y además permite un solo uso e invalidación inmediata (reenvia
 ## Endpoints
 | Método | Ruta | Quién |
 |---|---|---|
+| GET | `/api/pricing/aprobadores` | ANALYST — usuarios activos con "Puede aprobar" (opciones de "Para") |
 | POST | `/api/pricing/cotizaciones/{codigo}/aprobacion` | ANALYST |
 | GET | `/api/pricing/cotizaciones/{codigo}/aprobaciones` | VIEWER |
 | GET | `/api/pricing/aprobaciones/{id_publico}` | VIEWER (incluye `puede_decidir`) |
@@ -64,6 +65,20 @@ falsificación, y además permite un solo uso e invalidación inmediata (reenvia
 | POST | `/api/pricing/aprobaciones/{id_publico}/cancelar` | solicitante o ADMIN |
 | GET | `/api/internal/mail-status` | ADMIN — qué variables faltan (nunca sus valores) |
 | POST | `/api/internal/test-mail` `{"to": "..."}` | ADMIN — correo de prueba; devuelve el status de Graph |
+
+### Correo editable en la solicitud (ventana "Enviar a aprobación")
+
+`POST .../aprobacion` acepta, opcionales, los campos que la persona edita antes de enviar:
+
+| Campo | Regla | Si se omite |
+|---|---|---|
+| `para` (lista) | Cada correo debe ser usuario activo con "Puede aprobar". Queda como aprobador asignado: solo ellos pueden decidir. Máx. 256 caracteres en total. | Todos los aprobadores vigentes |
+| `cc` (lista) | Cualquier correo de `Correo.DominiosPermitidos`; se quitan duplicados y los que ya van en `para`. | El solicitante |
+| `asunto` | Una línea, máx. 400. | `Aprobacion requerida: {codigo} - {cliente}` |
+| `nota` | Texto libre, máx. 2000. Se guarda en el `SnapshotJson` de la solicitud (`nota_solicitante`) y aparece escapada al inicio del correo. | Sin nota |
+
+Errores de destinatarios: 409 con el mensaje para el usuario. "Reenviar" usa los mismos Para, CC y asunto.
+La auditoría `APROBACION_SOLICITADA` registra `para`, `cc` y `asunto`.
 
 ## Prueba en Azure
 1. Desplegar la imagen; en el log de arranque debe salir `Correo por Graph habilitado. Remitente: atcol@agpglass.com.`

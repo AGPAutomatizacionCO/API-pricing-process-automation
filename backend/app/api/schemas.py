@@ -93,6 +93,12 @@ class SolicitudAprobacionIn(BaseModel):
     escenario: Literal["minimo", "target"] | None = None
     huella: str | None = Field(None, max_length=128)
     snapshot: dict[str, Any]
+    # Correo editado en la ventana "Enviar a aprobación". Omitidos = comportamiento anterior (todos los
+    # aprobadores, copia al solicitante, asunto por defecto). "para" solo admite usuarios con "Puede aprobar".
+    para: list[str] | None = Field(None, max_length=10)
+    cc: list[str] | None = Field(None, max_length=20)
+    asunto: str | None = Field(None, max_length=400)
+    nota: str | None = Field(None, max_length=2000)
 
 
 class DecisionIn(BaseModel):

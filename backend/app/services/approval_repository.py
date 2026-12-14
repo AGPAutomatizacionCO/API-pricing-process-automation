@@ -117,6 +117,52 @@ def _one_line(text: str, limit: int) -> str:
     return " ".join((text or "").split())[:limit]
 
 
+MAX_APROBADOR_ASIGNADO = 256   # ancho de App_Finanzas_Pricing_Aprobacion.AprobadorAsignado
+NOTA_KEY = "nota_solicitante"  # la nota viaja dentro del SnapshotJson de la solicitud (sin cambio de esquema)
+
+
+def default_asunto(codigo: str, cliente: str | None) -> str:
+    return f"Aprobacion requerida: {codigo} - {cliente or 'sin cliente'}"
+
+
+def resolver_destinatarios(payload: dict, approvers: list[str], solicitante: str,
+                           domains: list[str]) -> tuple[list[str], list[str]]:
+    """Para y CC del correo de solicitud. Lanza Conflict con un mensaje para el usuario si no son validos.
+
+    - para: omitido = todos los aprobadores vigentes. Si viene, cada correo debe ser aprobador vigente
+      ("Puede aprobar" en Usuarios y roles): solo ellos pueden decidir con el enlace.
+    - cc: omitido = el solicitante. Si viene, cualquier correo de los dominios permitidos; se quitan los que ya
+      estan en para.
+    """
+    vigentes = normalize_addresses(approvers)
+    if payload.get("para") is None:
+        para = vigentes
+    else:
+        para = normalize_addresses(payload.get("para"))
+        if not para:
+            raise Conflict("Agrega al menos un aprobador en 'Para'.")
+        no_aprob = [e for e in para if e not in vigentes]
+        if no_aprob:
+            raise Conflict(f"No tienen 'Puede aprobar' en Usuarios y roles: {', '.join(no_aprob)}.")
+    if not para:
+        raise Conflict("No hay aprobador activo. Marca 'Puede aprobar' a un usuario en Usuarios y roles.")
+    if len(";".join(para)) > MAX_APROBADOR_ASIGNADO:
+        raise Conflict("Demasiados aprobadores en 'Para'.")
+    bad = disallowed_recipients(para, domains)
+    if bad:
+        raise Conflict(f"Aprobadores fuera de los dominios permitidos: {', '.join(bad)}.")
+
+    if payload.get("cc") is None:
+        cc = [solicitante] if solicitante and not disallowed_recipients([solicitante], domains) else []
+    else:
+        cc = normalize_addresses(payload.get("cc"))
+        bad = disallowed_recipients(cc, domains)
+        if bad:
+            raise Conflict(f"Correos en copia fuera de los dominios permitidos ({', '.join(domains)}): {', '.join(bad)}.")
+    cc = [e for e in cc if e not in para]
+    return para, cc
+
+
 def _enqueue_mail(cur, *, tipo: str, para: list[str], asunto: str, cc: list[str] | None = None,
                   id_aprobacion: int | None = None, fecha_clave: date | None = None) -> None:
     cur.execute(
@@ -151,6 +197,15 @@ def _iso(v):
     return v.isoformat() if v is not None else None
 
 
+def _nota(snapshot_json: str | None) -> str | None:
+    try:
+        snap = json.loads(snapshot_json) if snapshot_json else None
+    except ValueError:
+        return None
+    nota = snap.get(NOTA_KEY) if isinstance(snap, dict) else None
+    return nota if isinstance(nota, str) and nota.strip() else None
+
+
 def _aprob_row(row, with_snapshot: bool = True) -> dict[str, Any]:
     data = {
         "id": row.IdAprobacion,
@@ -182,6 +237,7 @@ def _aprob_row(row, with_snapshot: bool = True) -> dict[str, Any]:
             "total_unidades": row.TotalUnidades,
         },
     }
+    data["nota"] = _nota(row.SnapshotJson)
     if with_snapshot:
         data["snapshot"] = json.loads(row.SnapshotJson)
     return data
@@ -222,13 +278,14 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
         cfg = _read_config(cur)
         # Aprobadores = usuarios activos con PuedeAprobar (vista "Usuarios y roles"). Config Aprobacion.Aprobadores
         # queda obsoleta (005_usuarios_roles.sql la uso solo para el seed).
-        approvers = user_repository.list_approvers(cur)
-        if not approvers:
-            raise Conflict("No hay aprobador activo. Marca 'Puede aprobar' a un usuario en Usuarios y roles.")
         domains = allowed_domains(cfg)
-        bad = disallowed_recipients(approvers, domains)
-        if bad:
-            raise Conflict(f"Aprobadores fuera de los dominios permitidos: {', '.join(bad)}.")
+        solicitante = (user.get("email") or "").lower()
+        para, cc = resolver_destinatarios(payload, user_repository.list_approvers(cur), solicitante, domains)
+        snapshot = dict(payload["snapshot"])
+        snapshot.pop(NOTA_KEY, None)
+        nota = (payload.get("nota") or "").strip()
+        if nota:
+            snapshot[NOTA_KEY] = nota[:2000]
 
         cur.execute(
             """
@@ -251,9 +308,9 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
             OUTPUT INSERTED.IdAprobacion, INSERTED.IdPublico
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            cot.IdCotizacion, user["email"], ";".join(approvers)[:256], payload.get("costo_total"),
+            cot.IdCotizacion, user["email"], ";".join(para), payload.get("costo_total"),
             payload.get("precio_min"), payload.get("precio_target"), payload.get("margen_pct"),
-            payload.get("escenario"), payload.get("huella"), json.dumps(payload["snapshot"], ensure_ascii=False),
+            payload.get("escenario"), payload.get("huella"), json.dumps(snapshot, ensure_ascii=False),
         )
         id_aprobacion, id_publico = cur.fetchone()
         cur.execute(
@@ -264,14 +321,12 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
             """,
             user["email"], cot.IdCotizacion,
         )
-        solicitante = (user.get("email") or "").lower()
-        cc = [solicitante] if solicitante and not disallowed_recipients([solicitante], domains) else []
+        asunto = _one_line(payload.get("asunto") or "", 400) or default_asunto(codigo, cot.Cliente)
         _enqueue_mail(
-            cur, tipo="solicitud_aprobacion", id_aprobacion=id_aprobacion, para=approvers, cc=cc,
-            asunto=f"Aprobacion requerida: {codigo} - {cot.Cliente or 'sin cliente'}",
+            cur, tipo="solicitud_aprobacion", id_aprobacion=id_aprobacion, para=para, cc=cc, asunto=asunto,
         )
         _write_audit(cur, user=user, evento="APROBACION_SOLICITADA", entidad="Cotizacion", entidad_id=codigo,
-                     ip=ip, detalle={"id_aprobacion": id_aprobacion})
+                     ip=ip, detalle={"id_aprobacion": id_aprobacion, "para": para, "cc": cc, "asunto": asunto})
         conn.commit()
     return get_aprobacion(str(id_publico))
 
