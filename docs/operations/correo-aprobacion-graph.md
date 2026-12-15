@@ -139,3 +139,15 @@ Solo hacen login a Azure el job `deploy` de `cd.yml` (entorno `prod`, o `prod-au
 | `repo:AGPAutomatizacionCO/API-pricing-process-automation:environment:prod` | Sí (con aprobación de revisores) |
 | `...:environment:prod-auto` | Solo si se activa el ADR-001 (`AUTO_DEPLOY_ENABLED=true`). Hoy está apagado: **eliminarla** y recrearla si el ADR se aprueba |
 | `...:ref:refs/heads/main` | **No** (el build se movió al job de `prod`): **eliminarla** |
+
+## Foto de perfil en el menú de usuario (`GET /api/me/foto`)
+
+La misma App Registration lee la foto de Microsoft 365 del usuario con sesión para el avatar del menú de usuario.
+
+- **Permiso:** de aplicación `ProfilePhoto.Read.All` (o `User.Read.All`), con consentimiento de administrador en Entra ID.
+  No cambia ninguna variable: usa las mismas `GRAPH_*`.
+- **Mientras falta el permiso**, Graph responde 403 y la API devuelve 204 (sin foto). La app muestra las iniciales,
+  el log registra una advertencia por hora y no se vuelve a consultar Graph durante esa hora. Nada más se ve afectado.
+- **Cuando IT otorga el permiso**, la foto aparece sola en máximo una hora, sin desplegar.
+- Solo se entrega la foto propia (la ruta no recibe correo). Caché en memoria del servidor: 24 h con foto,
+  6 h sin foto, 5 min si Graph no responde. Solo JPEG, PNG, GIF o WebP de hasta 1 MB.

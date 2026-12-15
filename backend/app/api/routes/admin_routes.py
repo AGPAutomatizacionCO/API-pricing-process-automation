@@ -1,11 +1,12 @@
 from typing import Callable, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.dependencies import get_current_user, require_admin, require_viewer
 from app.core.access_control import break_glass_admins, invalidate_role_cache
 from app.core.audit_logger import build_request_audit_data, write_audit_event
+from app.services import profile_photo
 from app.services import user_repository as users
 from app.services.pricing_repository import Conflict, NotFound
 
@@ -82,6 +83,16 @@ def me(user: dict = Depends(_viewer)):
         "fuente_rol": user.get("role_source"),
         "puede_aprobar": _safe_is_approver(user.get("email")),
     }}
+
+
+@router.get("/me/foto")
+def mi_foto(user: dict = Depends(_viewer)):
+    """Foto de perfil de Microsoft 365 del propio usuario. 204 si no hay (la app muestra iniciales)."""
+    foto = profile_photo.foto_de(user.get("email"))
+    if foto is None:
+        return Response(status_code=204)
+    # La cache esta en el servidor (profile_photo); el middleware de seguridad pone no-store a todo /api.
+    return Response(content=foto.contenido, media_type=foto.tipo, headers={"X-Content-Type-Options": "nosniff"})
 
 
 def _safe_is_approver(email: str | None) -> bool:
