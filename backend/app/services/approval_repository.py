@@ -344,6 +344,69 @@ def solicitar_aprobacion(codigo: str, payload: dict, *, user: dict, ip: str | No
     return get_aprobacion(str(id_publico))
 
 
+def autoaprobar_admin(codigo: str, payload: dict, *, user: dict, ip: str | None) -> dict:
+    """Un ADMIN aprueba su propia cotizacion sin pasar por otro aprobador (decision de IT, 2026-12-16).
+
+    Crea la solicitud ya aprobada (Solicitante = AprobadorAsignado = DecididoPor = el ADMIN), deja la cotizacion
+    'aprobada' con su precio minimo / target y no envia correos. Comentario obligatorio. Queda en la auditoria como
+    APROBACION_AUTOAPROBADA (via "autoaprobacion-admin"). La regla "nadie decide su propia solicitud" sigue igual
+    para las solicitudes enviadas a aprobacion.
+    """
+    if user.get("role") != "ADMIN":
+        raise Forbidden("Solo un administrador puede aprobar su propia cotizacion.")
+    comentario = (payload.get("comentario") or "").strip()[:2000]
+    if not comentario:
+        raise Conflict("La autoaprobacion requiere un comentario con el motivo.")
+    email = (user.get("email") or "").lower()
+    snapshot = dict(payload["snapshot"])
+    snapshot.pop(NOTA_KEY, None)
+    analisis = email_templates.analisis_seguro(snapshot.pop(email_templates.ANALISIS_KEY, None))
+    if analisis:
+        snapshot[email_templates.ANALISIS_KEY] = analisis
+
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT IdCotizacion, Estado FROM dbo.App_Finanzas_Pricing_Cotizacion WITH (UPDLOCK, ROWLOCK)
+            WHERE Codigo = ? AND Eliminada = 0
+            """,
+            codigo,
+        )
+        cot = cur.fetchone()
+        if not cot:
+            raise NotFound("Cotizacion no encontrada.")
+        if cot.Estado != "abierta":
+            raise Conflict(f"La cotizacion esta '{cot.Estado}'; solo se aprueban las abiertas.")
+
+        cur.execute(
+            """
+            INSERT INTO dbo.App_Finanzas_Pricing_Aprobacion
+                (IdCotizacion, Estado, Solicitante, AprobadorAsignado, DecididoPor, DecididoEnUtc, Comentario,
+                 CostoTotal, PrecioMin, PrecioTarget, MargenPct, Escenario, HuellaPrecios, SnapshotJson)
+            OUTPUT INSERTED.IdAprobacion, INSERTED.IdPublico
+            VALUES (?, 'aprobada', ?, ?, ?, SYSUTCDATETIME(), ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            cot.IdCotizacion, email, email, email, comentario, payload.get("costo_total"),
+            payload.get("precio_min"), payload.get("precio_target"), payload.get("margen_pct"),
+            payload.get("escenario"), payload.get("huella"), json.dumps(snapshot, ensure_ascii=False),
+        )
+        id_aprobacion, id_publico = cur.fetchone()
+        cur.execute(
+            """
+            UPDATE dbo.App_Finanzas_Pricing_Cotizacion
+               SET Estado = 'aprobada', PrecioMinAprobado = ?, PrecioTarget = ?,
+                   ModificadoPor = ?, ModificadoEnUtc = SYSUTCDATETIME()
+             WHERE IdCotizacion = ?
+            """,
+            payload.get("precio_min"), payload.get("precio_target"), email, cot.IdCotizacion,
+        )
+        _write_audit(cur, user=user, evento="APROBACION_AUTOAPROBADA", entidad="Cotizacion", entidad_id=codigo,
+                     ip=ip, detalle={"id_aprobacion": id_aprobacion, "via": "autoaprobacion-admin"})
+        conn.commit()
+    return get_aprobacion(str(id_publico))
+
+
 # ── Decidir / cancelar ───────────────────────────────────────
 
 def _lock_aprobacion(cur, id_publico: str, *, from_link: bool = False):

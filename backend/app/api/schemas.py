@@ -101,6 +101,25 @@ class SolicitudAprobacionIn(BaseModel):
     nota: str | None = Field(None, max_length=2000)
 
 
+class AutoaprobacionIn(BaseModel):
+    """Autoaprobacion de un ADMIN desde la pestana Analisis: misma foto de precios que una solicitud, sin correo,
+    con comentario obligatorio (queda en la auditoria)."""
+    costo_total: float | None = Field(None, ge=0)
+    precio_min: float = Field(..., gt=0)
+    precio_target: float = Field(..., gt=0)
+    margen_pct: float | None = None
+    escenario: Literal["minimo", "target"] | None = None
+    huella: str | None = Field(None, max_length=128)
+    snapshot: dict[str, Any]
+    comentario: str = Field(..., max_length=2000)
+
+    @model_validator(mode="after")
+    def _comentario_obligatorio(self):
+        if not self.comentario.strip():
+            raise ValueError("La autoaprobacion requiere un comentario con el motivo.")
+        return self
+
+
 class DecisionIn(BaseModel):
     decision: Literal["aprobar", "rechazar"]
     comentario: str | None = Field(None, max_length=2000)
