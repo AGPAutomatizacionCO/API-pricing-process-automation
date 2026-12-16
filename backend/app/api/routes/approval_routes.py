@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
 from app.api.dependencies import get_current_user, require_admin, require_analyst, require_viewer
 from app.core.config import get_settings
-from app.api.schemas import DecisionAppIn, DecisionIn, SolicitudAprobacionIn, TestMailIn
+from app.api.schemas import AutoaprobacionIn, DecisionAppIn, DecisionIn, SolicitudAprobacionIn, TestMailIn
 from app.services import approval_repository as repo
 from app.services import email_templates, mail_service, user_repository
 from app.services.pricing_repository import Conflict, NotFound
@@ -62,6 +62,13 @@ def aprobadores(user: dict = Depends(_analyst)):
 @router.post("/pricing/cotizaciones/{codigo}/aprobacion", status_code=201)
 def solicitar(codigo: str, body: SolicitudAprobacionIn, request: Request, user: dict = Depends(_analyst)):
     data = _run(repo.solicitar_aprobacion, codigo, body.model_dump(mode="json"), user=user, ip=_ip(request))
+    return {"status": "ok", "data": data}
+
+
+@router.post("/pricing/cotizaciones/{codigo}/autoaprobacion", status_code=201)
+def autoaprobar(codigo: str, body: AutoaprobacionIn, request: Request, user: dict = Depends(_admin)):
+    """Solo ADMIN: aprueba su propia cotizacion abierta sin otro aprobador ni correo (comentario obligatorio)."""
+    data = _run(repo.autoaprobar_admin, codigo, body.model_dump(mode="json"), user=user, ip=_ip(request))
     return {"status": "ok", "data": data}
 
 

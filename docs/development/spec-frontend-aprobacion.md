@@ -59,3 +59,15 @@ URL que llega en el correo:
 - [ ] Un usuario distinto del aprobador asignado ve la solicitud pero no puede decidir.
 - [ ] Un enlace usado o vencido muestra el mensaje de la API y permite reenviar.
 - [ ] El rechazo exige comentario.
+
+## 4. Autoaprobación de un ADMIN (2026-12-16)
+
+`POST /api/pricing/cotizaciones/{codigo}/autoaprobacion` — solo ADMIN. Para que un ADMIN que arma su propia
+cotización pueda descargar el PDF de Precio sin esperar a otro aprobador (decisión de IT, 2026-12-16).
+
+- Cuerpo: la misma foto de precios que `/aprobacion` (`precio_min` y `precio_target` > 0, `huella`, `snapshot`)
+  más `comentario` obligatorio. Sin `para` / `cc` / `asunto` / `nota`: no se envía correo.
+- Solo cotizaciones `abierta` (409 si no). Crea la solicitud ya `aprobada` con Solicitante = aprobador asignado =
+  `DecididoPor` = el ADMIN, y deja la cotización `aprobada` con su precio mínimo / target.
+- Auditoría: `APROBACION_AUTOAPROBADA` con `via: autoaprobacion-admin`.
+- La regla "nadie decide su propia solicitud" no cambia para las solicitudes enviadas a aprobación.
