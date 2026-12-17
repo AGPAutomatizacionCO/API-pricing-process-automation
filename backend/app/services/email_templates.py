@@ -236,8 +236,11 @@ def _tabla_html(titulo: str, primera: str, nota: str, filas: list[dict]) -> str:
             celdas.append(f"<td style=\"{estilo}\">{_e(c)}</td>")
         rows += "<tr>" + "".join(celdas) + "</tr>"
     sub = f"<div style=\"font-size:12px;color:#6B7780;margin:-4px 0 8px\">{_e(nota)}</div>" if nota else ""
-    return (f"<h3 style=\"{_H3}\">{titulo}</h3>{sub}"
-            f"<table style=\"{_STYLE_TABLE};font-size:12px\"><tr>{head}</tr>{rows}</table>")
+    # Sin titulo (tabla de la propuesta): solo la tabla, separada de lo anterior.
+    cab = f"<h3 style=\"{_H3}\">{titulo}</h3>{sub}" if titulo else ""
+    margen = "" if titulo else ";margin-top:14px"
+    return (f"{cab}"
+            f"<table style=\"{_STYLE_TABLE};font-size:12px{margen}\"><tr>{head}</tr>{rows}</table>")
 
 
 def _analisis_html(raw: Any) -> str:
@@ -246,16 +249,17 @@ def _analisis_html(raw: Any) -> str:
         return ""
     h3 = _H3
     html = ""
-    if an["escenarios"]:
-        html += _tabla_html("Escenarios base", "Estado", an["escenarios_nota"], an["escenarios"])
+    # Orden (IT, 2026-12-17): narrativa, Escenarios base y la tabla de la propuesta (Minimo / Target) sin titulo.
     if an["narrativa"] or an["vinetas"]:
         html += f"<h3 style=\"{h3}\">An&aacute;lisis narrativo &mdash; precio, comparativo y proyecci&oacute;n</h3>"
         html += "".join(f"<p style=\"margin:0 0 10px;line-height:1.55\">{_segmentos_html(p)}</p>" for p in an["narrativa"])
         if an["vinetas"]:
             html += ("<ul style=\"margin:0 0 6px;padding-left:20px;line-height:1.7\">"
                      + "".join(f"<li>{_segmentos_html(v)}</li>" for v in an["vinetas"]) + "</ul>")
+    if an["escenarios"]:
+        html += _tabla_html("Escenarios base", "Estado", an["escenarios_nota"], an["escenarios"])
     if an["mercado"]:
-        html += _tabla_html("Precio promedio de mercado &mdash; esta f&oacute;rmula", "Referencia", "", an["mercado"])
+        html += _tabla_html("", "Referencia", "", an["mercado"])
     return html
 
 

@@ -52,12 +52,15 @@ def test_descarta_basura_y_limita_tamanos():
 
 
 def test_correo_muestra_las_tres_secciones_en_orden():
+    # IT, 2026-12-17: primero la narrativa, luego Escenarios base y al final la tabla de la propuesta, sin titulo.
     html = tpl.render_solicitud(_aprob(_analisis()), "https://app")
-    i_esc = html.index("Escenarios base")
     i_nar = html.index("lisis narrativo")
-    i_mer = html.index("Precio promedio de mercado")
+    i_esc = html.index("Escenarios base")
+    i_mer = html.index(">Referencia<")
     i_btn = html.index(">Revisar y decidir en Pricing Studio<")
-    assert i_esc < i_nar < i_mer < i_btn                         # el aprobador lee todo antes de los botones
+    assert i_nar < i_esc < i_mer < i_btn                         # el aprobador lee todo antes de los botones
+    assert "Precio promedio de mercado" not in html
+    assert html.count("<h3") == 2                                 # narrativa y Escenarios base; la propuesta no lleva
     assert "<strong>CLIENTE</strong>" in html and "<strong>$5,226</strong>" in html
     assert "$2,072.00" in html and "Precio Mercado (GM Eq P = $259.00)" in html
     assert "#F0F4FF" in html and "#EBF7F9" in html                # colores de cada escenario
@@ -74,7 +77,7 @@ def test_correo_escapa_el_texto_del_analisis():
 
 def test_correo_sin_analisis_no_cambia():
     html = tpl.render_solicitud(_aprob(None), "https://app")
-    assert "Escenarios base" not in html and "Precio promedio de mercado" not in html
+    assert "Escenarios base" not in html and ">Referencia<" not in html
 
 
 def test_analisis_se_lee_del_snapshot():
