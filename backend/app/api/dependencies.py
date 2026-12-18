@@ -29,3 +29,8 @@ def require_analyst(user: dict) -> None:
 
 def require_viewer(user: dict) -> None:
     require_roles(user, ["ADMIN", "ANALYST", "VIEWER"])
+
+
+def require_lector(user: dict) -> None:
+    """Lectura de cotizaciones: tambien COMERCIAL, que solo recibe las suyas (app/services/responsables.py)."""
+    require_roles(user, ["ADMIN", "ANALYST", "VIEWER", "COMERCIAL"])

@@ -141,6 +141,42 @@ def list_cotizaciones(*, estado: str | None, cliente: str | None,
         return [_cot_row(r) for r in cur.fetchall()]
 
 
+def list_cotizaciones_de(claves: set[str], *, estado: str | None, cliente: str | None,
+                         limit: int, offset: int) -> list[dict]:
+    """Cotizaciones de un COMERCIAL: las de sus nombres (responsables.py). Se filtra en Python con la misma
+    normalizacion que usa Config, y despues se pagina."""
+    from app.services.responsables import filtrar  # import diferido: responsables no depende de la base
+
+    if not claves:
+        return []
+    query = f"""
+        SELECT {_COT_COLS}, ap.*
+        FROM dbo.App_Finanzas_Pricing_Cotizacion c
+        {_ULTIMA_APROBACION}
+        WHERE Eliminada = 0 AND Pm IS NOT NULL
+          AND (? IS NULL OR Estado = ?)
+          AND (? IS NULL OR Cliente LIKE ?)
+        ORDER BY Fecha DESC, IdCotizacion DESC
+    """
+    like = f"%{cliente}%" if cliente else None
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(query, estado, estado, cliente, like)
+        suyas = filtrar([_cot_row(r) for r in cur.fetchall()], claves)
+    return suyas[offset:offset + limit]
+
+
+def pm_de(codigo: str) -> str | None:
+    """Jefe de Proyecto (responsable) de una cotizacion. NotFound si no existe."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Pm FROM dbo.App_Finanzas_Pricing_Cotizacion WHERE Codigo = ? AND Eliminada = 0", codigo)
+        row = cur.fetchone()
+        if not row:
+            raise NotFound("Cotizacion no encontrada.")
+        return row.Pm
+
+
 def get_cotizacion(codigo: str) -> dict:
     with get_connection() as conn:
         cur = conn.cursor()

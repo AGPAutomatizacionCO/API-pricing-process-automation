@@ -1,4 +1,4 @@
-"""Reglas de resolucion de rol: break-glass, tabla, dominio (solo VIEWER), 403/503 y cache."""
+"""Reglas de resolucion de rol: break-glass, tabla, 403/503 y cache. El dominio ya no da acceso (rol COMERCIAL)."""
 import pytest
 from fastapi import HTTPException
 
@@ -98,17 +98,22 @@ def test_usuario_externo_registrado_en_tabla_entra_con_su_rol(env):
     assert role("socio@externo.com") == ("ANALYST", "tabla")
 
 
-# ── 3. Dominio: nunca mas que VIEWER ─────────────────────────
+# ── 3. Dominio: ya no da acceso (IT, 2026-12-18) ─────────────
+# Antes, quien no estaba registrado entraba como VIEWER por DEFAULT_VIEWER_DOMAINS y veia todas las cotizaciones.
 
-def test_dominio_permitido_no_registrado_es_viewer(env):
-    assert role("nuevo@agpglass.com") == ("VIEWER", "dominio")
+@pytest.mark.parametrize("email", ["nuevo@agpglass.com", "admin@agpglass.com", "comercial@agpglass.com"])
+def test_no_registrado_del_dominio_es_403_aunque_el_dominio_este_configurado(env, email):
+    assert status_of(email) == 403
 
 
-@pytest.mark.parametrize("email", ["nuevo@agpglass.com", "admin@agpglass.com", "root@agpglass.com"])
-def test_dominio_nunca_escala_por_encima_de_viewer(env, email):
-    rol, fuente = role(email)
-    assert rol == "VIEWER" and fuente == "dominio"
-    assert ac.ROLE_PRIORITY[rol] < ac.ROLE_PRIORITY["ANALYST"]
+def test_comercial_es_el_rol_de_menor_prioridad(env):
+    assert ac.ROLE_PRIORITY["COMERCIAL"] < ac.ROLE_PRIORITY["VIEWER"] < ac.ROLE_PRIORITY["ANALYST"]
+
+
+def test_comercial_registrado_entra_con_su_rol(env):
+    table, *_ = env
+    table["laura@agpglass.com"] = {"rol": "COMERCIAL", "activo": True}
+    assert role("laura@agpglass.com") == ("COMERCIAL", "tabla")
 
 
 @pytest.mark.parametrize("email", [
@@ -174,14 +179,16 @@ def test_errores_de_base_no_se_cachean(env):
 # ── Integracion con require_user_in_access_list ──────────────
 
 def test_access_list_devuelve_fuente(env):
-    r = ac.require_user_in_access_list("nuevo@agpglass.com", None, email_from_easy_auth_claims=True)
-    assert r["role"] == "VIEWER" and r["role_source"] == "dominio"
+    table, *_ = env
+    table["ana@agpglass.com"] = {"rol": "VIEWER", "activo": True}
+    r = ac.require_user_in_access_list("ana@agpglass.com", None, email_from_easy_auth_claims=True)
+    assert r["role"] == "VIEWER" and r["role_source"] == "tabla"
 
 
 def test_obsoletas_se_ignoran(env, caplog):
     table, calls, state, use = env
-    use(viewer_users="x@gmail.com", analyst_users="y@agpglass.com")
+    use(viewer_users="x@gmail.com", analyst_users="y@agpglass.com", default_viewer_domains="agpglass.com")
     assert status_of("x@gmail.com") == 403
-    assert role("y@agpglass.com")[0] == "VIEWER"  # ANALYST_USERS ya no da ANALYST
+    assert status_of("y@agpglass.com") == 403  # ANALYST_USERS ya no da ANALYST (ni el dominio, VIEWER)
     ac.warn_obsolete_settings()
-    assert "ANALYST_USERS" in caplog.text and "VIEWER_USERS" in caplog.text
+    assert "ANALYST_USERS" in caplog.text and "VIEWER_USERS" in caplog.text and "DEFAULT_VIEWER_DOMAINS" in caplog.text

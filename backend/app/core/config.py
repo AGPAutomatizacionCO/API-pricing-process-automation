@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     analyst_users: str = ""
     viewer_users: str = ""
     # Dominios cuyos usuarios (no registrados en la tabla) entran como VIEWER. Nunca dan mas que VIEWER.
-    default_viewer_domains: str = "agpglass.com"
+    default_viewer_domains: str = ""   # obsoleta (rol COMERCIAL): se ignora
     # Cache del rol leido de la tabla (se limita a 60 s como maximo; se invalida al modificar un usuario).
     role_cache_seconds: int = 60
 
