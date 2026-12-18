@@ -2,9 +2,11 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 
-from app.api.dependencies import get_current_user, require_admin, require_analyst, require_viewer
+from app.api.dependencies import get_current_user, require_admin, require_analyst, require_lector, require_viewer
 from app.api.schemas import CotizacionCreate, CotizacionIn, EstadoIn, FormulaCreate, FormulaIn
 from app.services import pricing_repository as repo
+from app.services import responsables
+from app.services import user_repository
 
 router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 
@@ -12,6 +14,13 @@ router = APIRouter(prefix="/api/pricing", tags=["pricing"])
 def _viewer(request: Request) -> dict:
     user = get_current_user(request)
     require_viewer(user)
+    return user
+
+
+def _lector(request: Request) -> dict:
+    """Lectura de cotizaciones. Un COMERCIAL solo recibe las suyas y sin costos (responsables.py)."""
+    user = get_current_user(request)
+    require_lector(user)
     return user
 
 
@@ -54,17 +63,34 @@ def list_cotizaciones(
     cliente: str | None = Query(None, max_length=100),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    user: dict = Depends(_viewer),
+    user: dict = Depends(_lector),
 ):
+    if responsables.es_comercial(user):
+        claves = user_repository.claves_de(user["email"])
+        data = _run(repo.list_cotizaciones_de, claves, estado=estado, cliente=cliente, limit=limit, offset=offset)
+        return {"status": "ok", "count": len(data), "data": data}
     data = _run(repo.list_cotizaciones, estado=estado, cliente=cliente, limit=limit, offset=offset)
     return {"status": "ok", "count": len(data), "data": data}
 
 
 @router.get("/cotizaciones/{codigo}")
-def get_cotizacion(codigo: str, response: Response, user: dict = Depends(_viewer)):
+def get_cotizacion(codigo: str, response: Response, user: dict = Depends(_lector)):
     data = _run(repo.get_cotizacion, codigo)
+    if responsables.es_comercial(user):
+        # Ajena: 404, como si no existiera. Suya: sin costos (responsables.para_comercial).
+        if not responsables.es_suya(data.get("pm"), user_repository.claves_de(user["email"])):
+            raise HTTPException(status_code=404, detail="Cotizacion no encontrada.")
+        data = responsables.para_comercial(data)
     response.headers["ETag"] = f'"{data["etag"]}"'
     return {"status": "ok", "data": data}
+
+
+@router.get("/responsables/claves")
+def claves_responsables(user: dict = Depends(_analyst)):
+    """Claves de los nombres vinculados a algun comercial (sin correos): el Brief avisa si el Jefe de Proyecto
+    de la cotizacion no esta vinculado. La clave se calcula igual en la app (claveNombre)."""
+    data = sorted(_run(user_repository.todas_las_claves))
+    return {"status": "ok", "count": len(data), "data": data}
 
 
 @router.post("/cotizaciones", status_code=201)

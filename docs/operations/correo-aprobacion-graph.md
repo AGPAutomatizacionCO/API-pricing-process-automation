@@ -128,7 +128,7 @@ revisar en el buzón de enviados de `MAIL_SENDER` y, si no salió, `UPDATE ... S
 
 ### Roles de la API
 Se administran en la vista "Usuarios y roles" (tabla SQL); ver `usuarios-roles.md`. En el entorno solo queda
-`ADMIN_USERS` (admins de arranque, break-glass) y `DEFAULT_VIEWER_DOMAINS`. El aprobador es quien tenga
+`ADMIN_USERS` (admins de arranque, break-glass); `DEFAULT_VIEWER_DOMAINS` quedó obsoleta (el dominio ya no da acceso). El aprobador es quien tenga
 `PuedeAprobar` activo en esa vista.
 
 ### Credenciales federadas (OIDC) de GitHub

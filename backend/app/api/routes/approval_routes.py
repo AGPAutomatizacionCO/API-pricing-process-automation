@@ -2,11 +2,12 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
 
-from app.api.dependencies import get_current_user, require_admin, require_analyst, require_viewer
+from app.api.dependencies import get_current_user, require_admin, require_analyst, require_lector, require_viewer
 from app.core.config import get_settings
 from app.api.schemas import AutoaprobacionIn, DecisionAppIn, DecisionIn, SolicitudAprobacionIn, TestMailIn
 from app.services import approval_repository as repo
-from app.services import email_templates, mail_service, user_repository
+from app.services import email_templates, mail_service, responsables, user_repository
+from app.services import pricing_repository
 from app.services.pricing_repository import Conflict, NotFound
 
 router = APIRouter(prefix="/api", tags=["aprobacion"])
@@ -17,6 +18,12 @@ ID_PUBLICO = Path(..., pattern=r"^[0-9a-fA-F-]{36}$")
 def _viewer(request: Request) -> dict:
     user = get_current_user(request)
     require_viewer(user)
+    return user
+
+
+def _lector(request: Request) -> dict:
+    user = get_current_user(request)
+    require_lector(user)
     return user
 
 
@@ -73,7 +80,14 @@ def autoaprobar(codigo: str, body: AutoaprobacionIn, request: Request, user: dic
 
 
 @router.get("/pricing/cotizaciones/{codigo}/aprobaciones")
-def historial(codigo: str, user: dict = Depends(_viewer)):
+def historial(codigo: str, user: dict = Depends(_lector)):
+    if responsables.es_comercial(user):
+        # Solo de sus cotizaciones (ajena: 404) y sin costo, margen ni snapshot.
+        pm = _run(pricing_repository.pm_de, codigo)
+        if not responsables.es_suya(pm, user_repository.claves_de(user["email"])):
+            raise HTTPException(status_code=404, detail="Cotizacion no encontrada.")
+        data = [responsables.aprobacion_para_comercial(a) for a in _run(repo.list_aprobaciones_cotizacion, codigo)]
+        return {"status": "ok", "count": len(data), "data": data}
     data = _run(repo.list_aprobaciones_cotizacion, codigo)
     return {"status": "ok", "count": len(data), "data": data}
 

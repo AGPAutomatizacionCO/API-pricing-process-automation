@@ -4,6 +4,8 @@ Sin borrado fisico: se desactiva. Cada cambio deja una fila por campo en el log,
 Reglas que protegen el acceso:
 - no se puede quitar ni degradar al ultimo ADMIN activo de la tabla;
 - un admin no puede quitarse su propio rol de ADMIN (ni desactivarse).
+Rol COMERCIAL (script 007): tiene "nombres en cotizaciones" (dbo.App_Finanzas_Pricing_UsuarioNombre) y nunca
+"Puede aprobar". Ver app/services/responsables.py.
 """
 from __future__ import annotations
 
@@ -12,8 +14,9 @@ from typing import Any
 
 from app.core.db import get_connection
 from app.services.pricing_repository import Conflict, NotFound
+from app.services.responsables import COMERCIAL, clave_nombre, limpiar_nombre
 
-ROLES = ("ADMIN", "ANALYST", "VIEWER")
+ROLES = ("ADMIN", "ANALYST", "VIEWER", COMERCIAL)
 EMAIL_RE = re.compile(r"^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$")
 
 
@@ -64,7 +67,131 @@ def list_users(q: str | None = None) -> list[dict]:
             "WHERE (? IS NULL OR Email LIKE ?) ORDER BY Activo DESC, Email",
             like, like,
         )
-        return [_row(r) for r in cur.fetchall()]
+        data = [_row(r) for r in cur.fetchall()]
+        por_email = _nombres_por_email(cur)
+        for u in data:
+            u["nombres"] = por_email.get(u["email"], [])
+        return data
+
+
+# ── Nombres en cotizaciones (rol COMERCIAL) ──────────────────
+
+def _nombres_por_email(cur) -> dict[str, list[str]]:
+    cur.execute("SELECT Email, Nombre FROM dbo.App_Finanzas_Pricing_UsuarioNombre ORDER BY Email, Nombre")
+    out: dict[str, list[str]] = {}
+    for r in cur.fetchall():
+        out.setdefault(r.Email, []).append(r.Nombre)
+    return out
+
+
+def claves_de(email: str) -> set[str]:
+    """Claves de los nombres de un usuario: con ellas se filtran sus cotizaciones."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT NombreClave FROM dbo.App_Finanzas_Pricing_UsuarioNombre WHERE Email = ?",
+                    normalize_email(email))
+        return {r.NombreClave for r in cur.fetchall()}
+
+
+def todas_las_claves() -> set[str]:
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT NombreClave FROM dbo.App_Finanzas_Pricing_UsuarioNombre")
+        return {r.NombreClave for r in cur.fetchall()}
+
+
+def _validar_nombres(nombres: list[str] | None) -> list[tuple[str, str]]:
+    """[(nombre, clave)] sin repetidos. Conflict si alguno queda vacio."""
+    out, vistos = [], set()
+    for n in nombres or []:
+        nombre, clave = limpiar_nombre(n), clave_nombre(n)
+        if not clave:
+            raise Conflict("Nombre vacio.")
+        if clave not in vistos:
+            vistos.add(clave)
+            out.append((nombre, clave))
+    return out
+
+
+def _insertar_nombre(cur, email: str, nombre: str, clave: str, actor: str) -> None:
+    cur.execute("SELECT Email FROM dbo.App_Finanzas_Pricing_UsuarioNombre WITH (UPDLOCK, HOLDLOCK) "
+                "WHERE NombreClave = ?", clave)
+    r = cur.fetchone()
+    if r:
+        if r.Email == email:
+            return
+        raise Conflict(f'"{nombre}" ya esta vinculado a {r.Email}. Un nombre pertenece a un solo correo.')
+    cur.execute(
+        "INSERT INTO dbo.App_Finanzas_Pricing_UsuarioNombre (Email, Nombre, NombreClave, CreadoPor) VALUES (?, ?, ?, ?)",
+        email, nombre, clave, actor,
+    )
+    _log(cur, email, "NOMBRE", None, nombre, actor)
+
+
+def add_nombre(email: str, nombre: str, *, actor: str) -> dict:
+    e = normalize_email(email)
+    par = _validar_nombres([nombre])[0]
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Rol FROM dbo.App_Finanzas_Pricing_Usuario WITH (UPDLOCK, HOLDLOCK) WHERE Email = ?", e)
+        r = cur.fetchone()
+        if not r:
+            raise NotFound("Usuario no encontrado.")
+        if r.Rol != COMERCIAL:
+            raise Conflict("Solo un usuario con rol COMERCIAL tiene nombres en cotizaciones.")
+        _insertar_nombre(cur, e, par[0], par[1], actor)
+        conn.commit()
+    return get_user_con_nombres(e)
+
+
+def remove_nombre(email: str, nombre: str, *, actor: str) -> dict:
+    e, clave = normalize_email(email), clave_nombre(nombre)
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Nombre FROM dbo.App_Finanzas_Pricing_UsuarioNombre WITH (UPDLOCK, HOLDLOCK) "
+                    "WHERE Email = ? AND NombreClave = ?", e, clave)
+        r = cur.fetchone()
+        if not r:
+            raise NotFound("Ese nombre no esta vinculado a este usuario.")
+        cur.execute("DELETE FROM dbo.App_Finanzas_Pricing_UsuarioNombre WHERE Email = ? AND NombreClave = ?", e, clave)
+        _log(cur, e, "NOMBRE", r.Nombre, None, actor)
+        conn.commit()
+    return get_user_con_nombres(e)
+
+
+def get_user_con_nombres(email: str) -> dict | None:
+    u = get_user(email)
+    if u is not None:
+        with get_connection() as conn:
+            u["nombres"] = _nombres_por_email(conn.cursor()).get(u["email"], [])
+    return u
+
+
+def agrupar_sin_correo(filas: list[dict], claves: set[str]) -> list[dict]:
+    """Jefes de Proyecto de cotizaciones que no estan vinculados a ningun comercial (para que un ADMIN los vincule).
+    filas: [{"pm", "codigo", "cliente"}]. Agrupa por clave; muestra la primera forma escrita encontrada."""
+    grupos: dict[str, dict] = {}
+    for f in filas:
+        k = clave_nombre(f.get("pm"))
+        if not k or k in claves:
+            continue
+        g = grupos.setdefault(k, {"nombre": limpiar_nombre(f.get("pm")), "clave": k, "cotizaciones": 0,
+                                  "ejemplos": []})
+        g["cotizaciones"] += 1
+        if len(g["ejemplos"]) < 3:
+            g["ejemplos"].append({"codigo": f.get("codigo"), "cliente": f.get("cliente")})
+    return sorted(grupos.values(), key=lambda g: (-g["cotizaciones"], g["clave"]))
+
+
+def nombres_sin_correo() -> list[dict]:
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Pm, Codigo, Cliente FROM dbo.App_Finanzas_Pricing_Cotizacion "
+                    "WHERE Eliminada = 0 AND Pm IS NOT NULL ORDER BY Fecha DESC, IdCotizacion DESC")
+        filas = [{"pm": r.Pm, "codigo": r.Codigo, "cliente": r.Cliente} for r in cur.fetchall()]
+        cur.execute("SELECT NombreClave FROM dbo.App_Finanzas_Pricing_UsuarioNombre")
+        claves = {r.NombreClave for r in cur.fetchall()}
+    return agrupar_sin_correo(filas, claves)
 
 
 def get_log(email: str, limit: int = 200) -> list[dict]:
@@ -124,12 +251,24 @@ def _log(cur, email: str, campo: str, anterior, nuevo, actor: str) -> None:
     )
 
 
-def create_user(email: str, rol: str, puede_aprobar: bool, *, actor: str) -> dict:
+def check_comercial(rol: str, puede_aprobar: bool, n_nombres: int | None = None) -> None:
+    """Reglas puras del rol COMERCIAL. Lanza Conflict."""
+    if rol != COMERCIAL:
+        return
+    if puede_aprobar:
+        raise Conflict("Un usuario COMERCIAL no puede aprobar cotizaciones.")
+    if n_nombres is not None and n_nombres < 1:
+        raise Conflict("Un usuario COMERCIAL necesita al menos un nombre en cotizaciones.")
+
+
+def create_user(email: str, rol: str, puede_aprobar: bool, *, actor: str, nombres: list[str] | None = None) -> dict:
     e = normalize_email(email)
     if not valid_email(e):
         raise Conflict("Correo con formato invalido.")
     if rol not in ROLES:
         raise Conflict("Rol invalido.")
+    pares = _validar_nombres(nombres) if rol == COMERCIAL else []
+    check_comercial(rol, puede_aprobar, len(pares))
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute("SELECT 1 FROM dbo.App_Finanzas_Pricing_Usuario WITH (UPDLOCK, HOLDLOCK) WHERE Email = ?", e)
@@ -143,8 +282,10 @@ def create_user(email: str, rol: str, puede_aprobar: bool, *, actor: str) -> dic
             e, rol, 1 if puede_aprobar else 0, actor,
         )
         _log(cur, e, "ALTA", None, rol + (" + aprobador" if puede_aprobar else ""), actor)
+        for nombre, clave in pares:
+            _insertar_nombre(cur, e, nombre, clave, actor)
         conn.commit()
-    return get_user(e)
+    return get_user_con_nombres(e)
 
 
 def check_change_allowed(*, actor: str, target: str, current: dict, nuevo_rol: str, nuevo_activo: bool,
@@ -184,6 +325,7 @@ def update_user(email: str, *, actor: str, rol: str | None = None, activo: bool 
         admins_activos = cur.fetchone()[0]
         check_change_allowed(actor=actor, target=e, current=current, nuevo_rol=nuevo_rol,
                              nuevo_activo=nuevo_activo, admins_activos=admins_activos)
+        check_comercial(nuevo_rol, nuevo_aprob)
 
         cambios = [
             ("ROL", current["rol"], nuevo_rol),
@@ -203,5 +345,11 @@ def update_user(email: str, *, actor: str, rol: str | None = None, activo: bool 
         )
         for campo, antes, despues in cambios:
             _log(cur, e, campo, antes, despues, actor)
+        if current["rol"] == COMERCIAL and nuevo_rol != COMERCIAL:
+            # Deja de ser comercial: sus nombres quedan libres (vuelven a "Nombres sin correo").
+            cur.execute("SELECT Nombre FROM dbo.App_Finanzas_Pricing_UsuarioNombre WHERE Email = ?", e)
+            for r in cur.fetchall():
+                _log(cur, e, "NOMBRE", r.Nombre, None, actor)
+            cur.execute("DELETE FROM dbo.App_Finanzas_Pricing_UsuarioNombre WHERE Email = ?", e)
         conn.commit()
-    return get_user(e)
+    return get_user_con_nombres(e)

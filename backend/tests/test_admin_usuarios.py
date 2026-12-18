@@ -83,7 +83,7 @@ def test_alta_normaliza_y_valida(monkeypatch):
     as_role(monkeypatch, "ADMIN")
     got = {}
     monkeypatch.setattr(users, "create_user",
-                        lambda e, r, p, actor: got.update(email=e, rol=r, actor=actor) or {"email": e})
+                        lambda e, r, p, actor, nombres: got.update(email=e, rol=r, actor=actor) or {"email": e})
     r = client.post("/api/admin/usuarios", json={"email": " Nuevo@AGPglass.com ", "rol": "ANALYST"})
     assert r.status_code == 201 and got == {"email": "nuevo@agpglass.com", "rol": "ANALYST", "actor": "yo@agpglass.com"}
     assert client.post("/api/admin/usuarios", json={"email": "no-es-correo", "rol": "VIEWER"}).status_code == 422
